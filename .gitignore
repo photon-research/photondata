@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Environments
+.venv*/
+venv*/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Testing / coverage
+.pytest_cache/
+.coverage
+htmlcov/
+.audit_runs/
+
+# Secrets
+credentials.local.json
+archive-service-account.local.json
+
+# Data (large, not for git)
+*.parquet
+*.h5
+*.sqlite
+*.pkl
+data_cache/
+
+# OS
+.DS_Store
+Thumbs.db

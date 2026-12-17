@@ -1,0 +1,37 @@
+{
+  "_note": "Trimmed from GET https://fapi.binance.com/fapi/v1/exchangeInfo on 2026-11-20 (fields used by flexdata only).",
+  "timezone": "UTC",
+  "serverTime": 1795169014521,
+  "symbols": [
+    {
+      "symbol": "BTCUSDT",
+      "pair": "BTCUSDT",
+      "contractType": "PERPETUAL",
+      "deliveryDate": 4133404800000,
+      "onboardDate": 1567965300000,
+      "status": "TRADING",
+      "baseAsset": "BTC",
+      "quoteAsset": "USDT"
+    },
+    {
+      "symbol": "ORBSUSDT",
+      "pair": "ORBSUSDT",
+      "contractType": "PERPETUAL",
+      "deliveryDate": 1733734800000,
+      "onboardDate": 1697522400000,
+      "status": "SETTLING",
+      "baseAsset": "ORBS",
+      "quoteAsset": "USDT"
+    },
+    {
+      "symbol": "GAIBUSDT",
+      "pair": "GAIBUSDT",
+      "contractType": "PERPETUAL",
+      "deliveryDate": 4133404800000,
+      "onboardDate": 1763629200000,
+      "status": "PENDING_TRADING",
+      "baseAsset": "GAIB",
+      "quoteAsset": "USDT"
+    }
+  ]
+}

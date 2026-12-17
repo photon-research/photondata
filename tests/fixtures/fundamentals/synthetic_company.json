@@ -1,0 +1,278 @@
+{
+  "General": {
+    "Code": "ACME",
+    "Sector": "Industrials",
+    "Industry": "Machinery",
+    "GicSector": "Industrials",
+    "CurrencyCode": "USD",
+    "IsDelisted": false,
+    "IPODate": "1984-05-01",
+    "UpdatedAt": "2025-08-15"
+  },
+  "Financials": {
+    "Income_Statement": {
+      "quarterly": {
+        "1985-09-30": {
+          "date": "1985-09-30",
+          "filing_date": "1985-09-30",
+          "currency_symbol": "USD",
+          "totalRevenue": "250000",
+          "netIncome": "30000"
+        },
+        "1993-12-31": {
+          "date": "1993-12-31",
+          "filing_date": "1993-12-31",
+          "currency_symbol": "USD",
+          "totalRevenue": "260000",
+          "netIncome": "31000"
+        },
+        "2024-03-31": {
+          "date": "2024-03-31",
+          "filing_date": "2024-04-30",
+          "currency_symbol": "USD",
+          "totalRevenue": "270000",
+          "netIncome": "32000"
+        },
+        "2024-06-30": {
+          "date": "2024-06-30",
+          "filing_date": "2024-07-30",
+          "currency_symbol": "USD",
+          "totalRevenue": "280000",
+          "netIncome": "33000"
+        },
+        "2024-09-30": {
+          "date": "2024-09-30",
+          "filing_date": "2024-10-30",
+          "currency_symbol": "USD",
+          "totalRevenue": "290000",
+          "netIncome": "34000"
+        },
+        "2024-12-31": {
+          "date": "2024-12-31",
+          "filing_date": "2025-01-30",
+          "currency_symbol": "USD",
+          "totalRevenue": "300000",
+          "netIncome": "35000"
+        },
+        "2025-03-31": {
+          "date": "2025-03-31",
+          "filing_date": "2025-04-30",
+          "currency_symbol": "USD",
+          "totalRevenue": "310000",
+          "netIncome": "36000"
+        },
+        "2025-06-30": {
+          "date": "2025-06-30",
+          "filing_date": "2025-07-30",
+          "currency_symbol": "USD",
+          "totalRevenue": "320000",
+          "netIncome": "37000"
+        }
+      }
+    },
+    "Balance_Sheet": {
+      "quarterly": {
+        "1985-09-30": {
+          "date": "1985-09-30",
+          "filing_date": "1985-09-30",
+          "currency_symbol": "USD",
+          "totalAssets": "600000",
+          "totalStockholderEquity": "450000",
+          "shortTermDebt": "15000",
+          "longTermDebtTotal": "75000",
+          "commonStockSharesOutstanding": "100000",
+          "netReceivables": "90000"
+        },
+        "1993-12-31": {
+          "date": "1993-12-31",
+          "filing_date": "1993-12-31",
+          "currency_symbol": "USD",
+          "totalAssets": "600000",
+          "totalStockholderEquity": "450000",
+          "shortTermDebt": "15000",
+          "longTermDebtTotal": "75000",
+          "commonStockSharesOutstanding": "100000",
+          "netReceivables": "90000"
+        },
+        "2024-03-31": {
+          "date": "2024-03-31",
+          "filing_date": "2024-04-30",
+          "currency_symbol": "USD",
+          "totalAssets": "600000",
+          "totalStockholderEquity": "450000",
+          "shortTermDebt": "15000",
+          "longTermDebtTotal": "75000",
+          "commonStockSharesOutstanding": "100000",
+          "netReceivables": "90000"
+        },
+        "2024-06-30": {
+          "date": "2024-06-30",
+          "filing_date": "2024-07-30",
+          "currency_symbol": "USD",
+          "totalAssets": "600000",
+          "totalStockholderEquity": "450000",
+          "shortTermDebt": "15000",
+          "longTermDebtTotal": "75000",
+          "commonStockSharesOutstanding": "100000",
+          "netReceivables": "90000"
+        },
+        "2024-09-30": {
+          "date": "2024-09-30",
+          "filing_date": "2024-10-30",
+          "currency_symbol": "USD",
+          "totalAssets": "600000",
+          "totalStockholderEquity": "450000",
+          "shortTermDebt": "15000",
+          "longTermDebtTotal": "75000",
+          "commonStockSharesOutstanding": "100000",
+          "netReceivables": "90000"
+        },
+        "2024-12-31": {
+          "date": "2024-12-31",
+          "filing_date": "2025-01-30",
+          "currency_symbol": "USD",
+          "totalAssets": "600000",
+          "totalStockholderEquity": "450000",
+          "shortTermDebt": "15000",
+          "longTermDebtTotal": "75000",
+          "commonStockSharesOutstanding": "100000",
+          "netReceivables": "90000"
+        },
+        "2025-03-31": {
+          "date": "2025-03-31",
+          "filing_date": "2025-04-30",
+          "currency_symbol": "USD",
+          "totalAssets": "600000",
+          "totalStockholderEquity": "450000",
+          "shortTermDebt": "15000",
+          "longTermDebtTotal": "75000",
+          "commonStockSharesOutstanding": "100000",
+          "netReceivables": "90000"
+        },
+        "2025-06-30": {
+          "date": "2025-06-30",
+          "filing_date": "2025-07-30",
+          "currency_symbol": "USD",
+          "totalAssets": "600000",
+          "totalStockholderEquity": "450000",
+          "shortTermDebt": "15000",
+          "longTermDebtTotal": "75000",
+          "commonStockSharesOutstanding": "100000",
+          "netReceivables": "90000"
+        }
+      }
+    },
+    "Cash_Flow": {
+      "quarterly": {
+        "1985-09-30": {
+          "date": "1985-09-30",
+          "filing_date": "1985-09-30",
+          "currency_symbol": "USD",
+          "totalCashFromOperatingActivities": "42000",
+          "capitalExpenditures": "12000"
+        },
+        "1993-12-31": {
+          "date": "1993-12-31",
+          "filing_date": "1993-12-31",
+          "currency_symbol": "USD",
+          "totalCashFromOperatingActivities": "42000",
+          "capitalExpenditures": "12000"
+        },
+        "2024-03-31": {
+          "date": "2024-03-31",
+          "filing_date": "2024-04-30",
+          "currency_symbol": "USD",
+          "totalCashFromOperatingActivities": "42000",
+          "capitalExpenditures": "12000"
+        },
+        "2024-06-30": {
+          "date": "2024-06-30",
+          "filing_date": "2024-07-30",
+          "currency_symbol": "USD",
+          "totalCashFromOperatingActivities": "42000",
+          "capitalExpenditures": "12000"
+        },
+        "2024-09-30": {
+          "date": "2024-09-30",
+          "filing_date": "2024-10-30",
+          "currency_symbol": "USD",
+          "totalCashFromOperatingActivities": "42000",
+          "capitalExpenditures": "12000"
+        },
+        "2024-12-31": {
+          "date": "2024-12-31",
+          "filing_date": "2025-01-30",
+          "currency_symbol": "USD",
+          "totalCashFromOperatingActivities": "42000",
+          "capitalExpenditures": "12000"
+        },
+        "2025-03-31": {
+          "date": "2025-03-31",
+          "filing_date": "2025-04-30",
+          "currency_symbol": "USD",
+          "totalCashFromOperatingActivities": "42000",
+          "capitalExpenditures": "12000"
+        },
+        "2025-06-30": {
+          "date": "2025-06-30",
+          "filing_date": "2025-07-30",
+          "currency_symbol": "USD",
+          "totalCashFromOperatingActivities": "42000",
+          "capitalExpenditures": "12000"
+        }
+      }
+    }
+  },
+  "Earnings": {
+    "History": {
+      "1985-09-30": {
+        "date": "1985-09-30",
+        "reportDate": "1985-09-30",
+        "epsActual": "0.3",
+        "currency": "USD"
+      },
+      "1993-12-31": {
+        "date": "1993-12-31",
+        "reportDate": "1993-12-31",
+        "epsActual": "0.32",
+        "currency": "USD"
+      },
+      "2024-03-31": {
+        "date": "2024-03-31",
+        "reportDate": "2024-04-30",
+        "epsActual": "0.34",
+        "currency": "USD"
+      },
+      "2024-06-30": {
+        "date": "2024-06-30",
+        "reportDate": "2024-07-30",
+        "epsActual": "0.36",
+        "currency": "USD"
+      },
+      "2024-09-30": {
+        "date": "2024-09-30",
+        "reportDate": "2024-10-30",
+        "epsActual": "0.38",
+        "currency": "USD"
+      },
+      "2024-12-31": {
+        "date": "2024-12-31",
+        "reportDate": "2025-01-30",
+        "epsActual": "0.4",
+        "currency": "USD"
+      },
+      "2025-03-31": {
+        "date": "2025-03-31",
+        "reportDate": "2025-04-30",
+        "epsActual": "0.42",
+        "currency": "USD"
+      },
+      "2025-06-30": {
+        "date": "2025-06-30",
+        "reportDate": "2025-07-30",
+        "epsActual": "0.44",
+        "currency": "USD"
+      }
+    }
+  }
+}

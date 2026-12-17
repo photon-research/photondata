@@ -1,0 +1,11 @@
+{
+  "QQQ": [
+    {"ticker": "QQQ",  "start": null,         "end": "2004-11-30"},
+    {"ticker": "QQQQ", "start": "2004-12-01", "end": "2011-03-22"},
+    {"ticker": "QQQ",  "start": "2011-03-23", "end": null}
+  ],
+  "META": [
+    {"ticker": "FB",   "start": null,         "end": "2022-06-08"},
+    {"ticker": "META", "start": "2022-06-09", "end": null}
+  ]
+}

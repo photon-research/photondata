@@ -1,0 +1,92 @@
+{
+ "General": {
+  "Code": "SPLT",
+  "CurrencyCode": "USD",
+  "Sector": "Technology",
+  "Industry": "Software",
+  "GicSector": "Information Technology",
+  "IPODate": "2010-01-01",
+  "IsDelisted": false,
+  "UpdatedAt": "2026-07-20",
+  "FiscalYearEnd": "December"
+ },
+ "SplitsDividends": {
+  "LastSplitFactor": "4:1",
+  "LastSplitDate": "2021-08-31"
+ },
+ "Earnings": {
+  "History": {
+   "2021-06-30": {
+    "reportDate": "2021-08-01",
+    "date": "2021-06-30",
+    "currency": "USD",
+    "epsActual": 1.0
+   },
+   "2021-09-30": {
+    "reportDate": "2021-11-01",
+    "date": "2021-09-30",
+    "currency": "USD",
+    "epsActual": 0.26
+   }
+  }
+ },
+ "Financials": {
+  "Balance_Sheet": {
+   "currency_symbol": "$",
+   "quarterly": {
+    "2021-06-30": {
+     "date": "2021-06-30",
+     "filing_date": "2021-08-01",
+     "currency_symbol": "$",
+     "totalStockholderEquity": 1000,
+     "commonStockSharesOutstanding": 10000000,
+     "totalAssets": 2000
+    },
+    "2021-09-30": {
+     "date": "2021-09-30",
+     "filing_date": "2021-11-01",
+     "currency_symbol": "$",
+     "totalStockholderEquity": 1050,
+     "commonStockSharesOutstanding": 40000000,
+     "totalAssets": 2100
+    }
+   },
+   "yearly": {}
+  },
+  "Cash_Flow": {
+   "currency_symbol": "$",
+   "quarterly": {},
+   "yearly": {}
+  },
+  "Income_Statement": {
+   "currency_symbol": "$",
+   "quarterly": {
+    "2021-06-30": {
+     "date": "2021-06-30",
+     "filing_date": "2021-08-01",
+     "currency_symbol": "$",
+     "totalRevenue": 500,
+     "netIncome": 100
+    },
+    "2021-09-30": {
+     "date": "2021-09-30",
+     "filing_date": "2021-11-01",
+     "currency_symbol": "$",
+     "totalRevenue": 520,
+     "netIncome": 104
+    }
+   },
+   "yearly": {}
+  }
+ },
+ "_splits_fixture": [
+  {
+   "date": "2021-08-31",
+   "split": "4.000000/1.000000"
+  },
+  {
+   "date": "2015-06-09",
+   "split": "7:1"
+  }
+ ]
+}

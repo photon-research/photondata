@@ -1,0 +1,151 @@
+{
+ "General": {
+  "Code": "EDGE",
+  "CurrencyCode": "EUR",
+  "Sector": "Industrials",
+  "Industry": "Machinery",
+  "GicSector": "Industrials",
+  "IPODate": "1999-05-01",
+  "IsDelisted": false,
+  "UpdatedAt": "2026-07-20",
+  "FiscalYearEnd": "March"
+ },
+ "SplitsDividends": {
+  "LastSplitFactor": "",
+  "LastSplitDate": null
+ },
+ "Earnings": {
+  "History": {
+   "2021-03-31": {
+    "reportDate": "2021-03-31",
+    "date": "2021-03-31",
+    "currency": "EUR",
+    "epsActual": 0.5
+   },
+   "2021-09-30": {
+    "reportDate": "2021-11-05",
+    "date": "2021-09-30",
+    "currency": "EUR",
+    "epsActual": 0.62
+   }
+  }
+ },
+ "Financials": {
+  "Balance_Sheet": {
+   "currency_symbol": "EUR",
+   "quarterly": {
+    "2021-03-31": {
+     "date": "2021-03-31",
+     "currency_symbol": "EUR",
+     "totalAssets": 1000,
+     "totalStockholderEquity": 400,
+     "shortLongTermDebtTotal": 120,
+     "longTermDebtTotal": 300,
+     "commonStockSharesOutstanding": 1000000,
+     "cashAndShortTermInvestments": 90,
+     "inventory": 50,
+     "totalCurrentAssets": 300,
+     "totalCurrentLiabilities": 150,
+     "netReceivables": 40,
+     "goodWill": 20,
+     "intangibleAssets": 15,
+     "netDebt": 330
+    },
+    "2021-09-30": {
+     "date": "2021-09-30",
+     "currency_symbol": "EUR",
+     "filing_date": "2021-09-30",
+     "totalAssets": 1100,
+     "totalStockholderEquity": 420,
+     "shortTermDebt": 130,
+     "longTermDebt": 310,
+     "commonStockSharesOutstanding": 1000000,
+     "cashAndShortTermInvestments": 95
+    },
+    "2021-12-31": {
+     "date": "2021-12-31",
+     "currency_symbol": "EUR",
+     "filing_date": "2022-09-30",
+     "totalAssets": 1150,
+     "totalStockholderEquity": 430,
+     "shortLongTermDebtTotal": 140,
+     "longTermDebtTotal": 320,
+     "commonStockSharesOutstanding": 1000000
+    },
+    "2022-02-28": {
+     "date": "2022-02-28",
+     "currency_symbol": "EUR",
+     "filing_date": "2022-05-10",
+     "totalAssets": 1200,
+     "totalStockholderEquity": 450,
+     "shortLongTermDebtTotal": 150,
+     "longTermDebtTotal": 330,
+     "commonStockSharesOutstanding": 1050000
+    }
+   },
+   "yearly": {
+    "2021-12-31": {
+     "date": "2021-12-31",
+     "currency_symbol": "EUR",
+     "filing_date": "2022-03-15",
+     "totalAssets": 1150,
+     "totalStockholderEquity": 430
+    }
+   }
+  },
+  "Cash_Flow": {
+   "currency_symbol": "EUR",
+   "quarterly": {
+    "2021-03-31": {
+     "date": "2021-03-31",
+     "filing_date": "2021-05-05",
+     "currency_symbol": "EUR",
+     "totalCashFromOperatingActivities": 200,
+     "capitalExpenditures": 50,
+     "dividendsPaid": -10,
+     "depreciation": 30
+    },
+    "2021-09-30": {
+     "date": "2021-09-30",
+     "filing_date": "2021-11-05",
+     "currency_symbol": "EUR",
+     "totalCashFromOperatingActivities": 220,
+     "capitalExpenditures": 55,
+     "freeCashFlow": 170,
+     "dividendsPaid": -12,
+     "depreciation": 32
+    }
+   },
+   "yearly": {}
+  },
+  "Income_Statement": {
+   "currency_symbol": "EUR",
+   "yearly": {
+    "2021-12-31": {
+     "date": "2021-12-31",
+     "filing_date": "2022-03-15",
+     "currency_symbol": "EUR",
+     "totalRevenue": 5000,
+     "costOfRevenue": 3000,
+     "grossProfit": 2000,
+     "operatingIncome": 800,
+     "ebit": 820,
+     "ebitda": 1100,
+     "netIncome": 600,
+     "interestExpense": 40,
+     "incomeTaxExpense": 120,
+     "incomeBeforeTax": 760,
+     "researchDevelopment": 150
+    },
+    "2020-12-31": {
+     "date": "2020-12-31",
+     "filing_date": "2021-03-15",
+     "currency_symbol": "EUR",
+     "totalRevenue": 4500,
+     "netIncome": 520,
+     "ebit": 700
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,22 @@
+{
+  "bucket": "your-gcs-bucket",
+  "credential_file": "<installed-photondata-package>/archive-service-account.local.json",
+  "gcs_archive_optional_overrides": {
+    "checkers": 16,
+    "transfers": 8,
+    "work_root": "/path/to/writable/archive-work"
+  },
+  "service_account_redacted_shape": {
+    "auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs",
+    "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+    "client_email": "flexdata-archive-writer@PROJECT_ID.iam.gserviceaccount.com",
+    "client_id": "REDACTED",
+    "client_x509_cert_url": "REDACTED",
+    "private_key": "REDACTED",
+    "private_key_id": "REDACTED",
+    "project_id": "PROJECT_ID",
+    "token_uri": "https://oauth2.googleapis.com/token",
+    "type": "service_account",
+    "universe_domain": "googleapis.com"
+  }
+}

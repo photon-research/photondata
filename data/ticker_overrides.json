@@ -1,0 +1,78 @@
+{
+  "_readme": "Reviewed ticker corrections that provider data cannot settle. See docs/reference.md#ticker-changes-and-reuse. symbols: one company's tickers over time, served as one daily series under the key (the current ticker). reuse: a ticker whose rows before current.start are another company, or a series that cannot be joined across that day; reads serve only rows from current.start; optional sources limits the entry to those providers. membership: when the vendor list for that index mentions a listed symbol, replaces every interval of the listed symbols; [] means never a member. jumps: reviewed one-company moves of 10x or more on that day (a bankruptcy, a collapse); the index-panel backstop serves them. Dates are inclusive.",
+  "symbols": {
+    "SKYD": {
+      "name": "Skydance Corporation (Paramount Skydance; Paramount Global, ViacomCBS, CBS)",
+      "reason": "Paramount Global (PARA, class B) became Paramount Skydance (PSKY) in the 2025-08-07 Skydance merger, 1:1 for class B holders; the S&P 500 kept it as the same member. Alpaca renamed PSKY to SKYD on 2026-10-06, and PARA was reused by Banzai International from 2026-08-07.",
+      "history": [
+        {"ticker": "CBS", "start": null, "end": "2019-12-04"},
+        {"ticker": "VIAC", "start": "2019-12-05", "end": "2022-02-16"},
+        {"ticker": "PARA", "start": "2022-02-17", "end": "2025-08-06"},
+        {"ticker": "PSKY", "start": "2025-08-07", "end": "2026-10-05"},
+        {"ticker": "SKYD", "start": "2026-10-06", "end": null}
+      ]
+    }
+  },
+  "reuse": {
+    "PARA": {
+      "current": {"name": "Banzai International (BNZI history from 2025-08-07 under Alpaca's PARA mapping)", "start": "2025-08-07"},
+      "prior": [{"name": "Paramount Global", "end": "2025-08-06"}]
+    },
+    "BHVN": {
+      "reason": "Pfizer bought Biohaven Pharmaceutical Holding on 2022-10-03 and spun off Biohaven Ltd, which trades as BHVN from 2022-10-04. Alpaca and Polygon file both under BHVN (close 151.80 -> 8.30).",
+      "current": {"name": "Biohaven Ltd", "start": "2022-10-04"},
+      "prior": [{"name": "Biohaven Pharmaceutical Holding", "end": "2022-10-03"}]
+    },
+    "POM": {
+      "reason": "Pepco Holdings (POM) left on 2016-03-23 (Exelon merger); POMDOCTOR listed as POM on 2025-10-08. Alpaca and Polygon file both under POM.",
+      "current": {"name": "POMDOCTOR Ltd", "start": "2025-10-08"},
+      "prior": [{"name": "Pepco Holdings", "end": "2016-03-23"}]
+    },
+    "AQB": {
+      "reason": "AquaBounty listed on Nasdaq on 2017-01-19. Alpaca's earlier AQB bars are thin pre-listing trades with bad prints (2017-01-09 close 0.0072 on 8 shares); Polygon starts at the listing.",
+      "current": {"name": "AquaBounty Technologies (Nasdaq)", "start": "2017-01-19"},
+      "prior": [{"name": "AquaBounty before the Nasdaq listing (bad prints)", "end": "2017-01-18"}]
+    },
+    "SSP": {
+      "reason": "E.W. Scripps spun off Scripps Networks (SNI) one for one on 2008-07-01; no provider adjusts it (close 41.54 -> 3.01 in Polygon and EODHD), so the joined series books a 93% loss nobody had. Served from the spin-off.",
+      "current": {"name": "E.W. Scripps after the Scripps Networks spin-off", "start": "2008-07-01"},
+      "prior": [{"name": "E.W. Scripps with Scripps Networks", "end": "2008-06-30"}]
+    },
+    "MS": {
+      "reason": "Morgan Stanley traded as MWD until 2006-01-13 and as MS from 2006-01-17. Polygon files another security (close 1.26) under MS until 2005-12-16. EODHD and Alpaca keep Morgan Stanley's own history under MS, so only Polygon is cut.",
+      "sources": ["polygon"],
+      "current": {"name": "Morgan Stanley", "start": "2006-01-17"},
+      "prior": [{"name": "another security filed as MS", "end": "2005-12-16"}]
+    },
+    "WM": {
+      "reason": "WM was Washington Mutual until its 2008-09-25 seizure (last Polygon bar 2008-09-26); Waste Management (WMI before) trades as WM from 2009-08-05. EODHD lists Waste Management as an S&P 500 member under WM from 1998 and keeps its history; Polygon's WM rows before 2009-08-05 are WaMu, so only Polygon is cut.",
+      "sources": ["polygon"],
+      "current": {"name": "Waste Management", "start": "2009-08-05"},
+      "prior": [{"name": "Washington Mutual", "end": "2008-09-26"}]
+    },
+    "CIVI": {
+      "reason": "CIVI was Civitas Solutions until its 2019-03-07 buyout; Bonanza Creek (BCEI) became Civitas Resources as CIVI on 2021-11-02. Alpaca serves Civitas Solutions prices under CIVI, flat zero-volume bars from 2019-03 to 2021-11, and Bonanza Creek's 2017 bankruptcy share ratio applied to them (close 1329.83 -> 11.88 on 2017-05-01). EODHD keeps Bonanza Creek's history under CIVI, so it is not cut.",
+      "sources": ["alpaca", "polygon"],
+      "current": {"name": "Civitas Resources", "start": "2021-11-02"},
+      "prior": [{"name": "Civitas Solutions", "end": "2019-03-07"}]
+    },
+    "SITC": {
+      "reason": "SITE Centers (DDR until 2018-10-11) spun off Retail Value Inc. on 2018-07-02, one RVI per ten shares. Alpaca adjusts it as a 1:10 split (adjusted close 9.41 -> 0.74 while the raw close went 17.90 -> 14.12). EODHD adjusts it correctly and Polygon's SITC starts 2018-10-12, so only Alpaca is cut.",
+      "sources": ["alpaca"],
+      "current": {"name": "SITE Centers after the RVI spin-off", "start": "2018-07-02"},
+      "prior": [{"name": "DDR Corp before the RVI spin-off (Alpaca adjustment off by 10x)", "end": "2018-06-29"}]
+    }
+  },
+  "membership": {
+    "GSPC.INDX": {
+      "SKYD": [{"start": "1994-09-30", "end": null, "name": "Skydance Corporation (Paramount)"}],
+      "PSKY": [],
+      "PARA": []
+    }
+  },
+  "jumps": {
+    "LEH": [{"date": "2008-09-15", "reason": "Lehman Brothers filed for Chapter 11 on 2008-09-15 (close 3.65 -> 0.21); an S&P 500 member until 2008-09-16."}],
+    "OST": [{"date": "2025-06-26", "reason": "Ostin Technology collapsed 94% on 2025-06-26 (raw close 9.02 -> 0.55 on 3x volume); Alpaca and Polygon agree."}],
+    "POM": [{"date": "2025-12-10", "reason": "POMDOCTOR collapsed 91% on 2025-12-10 (raw close 5.42 -> 0.50 on heavy volume); Alpaca, Polygon and EODHD agree."}]
+  }
+}
