@@ -7,7 +7,8 @@ research. It stores stock, futures, and crypto bars locally and gives you one
 API to query them. You can also build ranked universes and run SQL against your
 local data.
 
-PhotonData is the data layer for [PhotonTest](https://photonresearch.dev/photontest), our open-source backtester.
+PhotonData is the data layer for the [PhotonTest backtester](https://photonresearch.dev/photontest), free and open source, by
+[Photon Research](https://photonresearch.dev/). More on the [PhotonData page](https://photonresearch.dev/photondata).
 
 ## What stands out
 

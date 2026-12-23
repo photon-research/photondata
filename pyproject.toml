@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "photondata"
-version = "0.1.0"
-description = "Local-first market timeseries database for research workflows."
+version = "0.1.1"
+description = "Local-first market data for backtests: stock, ETF, futures and crypto bars from Alpaca, Databento, Polygon, EODHD, Binance, IBKR and Yahoo in one Parquet store, with point-in-time universes"
 authors = [{ name = "Photon Research", email = "photonresearchhq@gmail.com" }]
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-keywords = ["quant", "backtesting", "market-data", "ohlcv", "parquet", "timeseries"]
+keywords = ["quant", "backtesting", "market-data", "ohlcv", "parquet", "timeseries", "survivorship-bias", "point-in-time", "alpaca", "databento", "polygon", "eodhd", "duckdb", "photontest"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Financial and Insurance Industry",
@@ -34,6 +34,7 @@ dependencies = [
 ]
 
 [project.urls]
+Homepage = "https://photonresearch.dev/photondata"
 Repository = "https://github.com/photon-research/photondata"
 
 [project.optional-dependencies]

@@ -10,7 +10,7 @@ Or explicit instance:
     db = fd.FlexData("~/my_data")
     db.download(["AAPL", "MSFT"], timeframe="5m")
 """
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 from typing import Optional
 from photondata.core import FlexData, StaleDataError as StaleDataError, SyncUnavailable as SyncUnavailable
