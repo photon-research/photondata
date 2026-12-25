@@ -2,6 +2,8 @@
 
 <p align="center"><img src="https://photonresearch.dev/logo-192.png" alt="Photon Research logo" width="96" height="96"></p>
 
+**Market prices on your own disk, read with one Python API.**
+
 PhotonData is a Python library for downloading and reading market data for
 research. It stores stock, futures, and crypto bars locally and gives you one
 API to query them. You can also build ranked universes and run SQL against your
@@ -9,6 +11,8 @@ local data.
 
 PhotonData is the data layer for the [PhotonTest backtester](https://photonresearch.dev/photontest), free and open source, by
 [Photon Research](https://photonresearch.dev/). More on the [PhotonData page](https://photonresearch.dev/photondata).
+
+![PhotonData downloads prices from Alpaca, Polygon, Databento, EODHD, IBKR, Binance and Yahoo to one folder on your disk, one Parquet file per symbol, and reads them with one Python API](https://raw.githubusercontent.com/photon-research/photondata/main/docs/assets/how_it_works.png)
 
 ## What stands out
 
