@@ -179,6 +179,45 @@ It does not scan every adjusted symbol stored under Alpaca. Use
 `fd.refresh_adjusted(sources="alpaca")` or the `flexdata refresh` CLI when
 source-wide maintenance is intended.
 
+The check compares two stored adjusted closes per symbol with the provider's: the last session and, on Alpaca and
+Polygon, one about a year back (Polygon: one grouped request per date for all symbols). The second one finds a payout or
+split that the last bar already carries but older bars do not, and one the provider adds or corrects late. Only symbols that differ are downloaded again.
+
+Alpaca mostly serves a renamed company's whole history under its current ticker, so the whole adjusted history is
+replaced. When its reply starts later than the stored history, the older stored bars stay, moved to the new basis; so
+do Polygon's when a plan serves fewer years than are stored. A
+reply that ends before the stored history is refused and the symbol is in `failed_symbols`; the next refresh
+asks again. Hand-joined histories of other providers are replaced only from the last rename on; after a later split
+join them again with `stitch_renames()` (it needs the old ticker's file).
+
+Versions before 0.1.2 left Alpaca bars before a rename out of every later payout and split. The daily
+check finds that step only when the rename is less than about a year old. `fd.download(names, source="alpaca")` for the
+renamed names in the store (keys of `alpaca/symbol_renames.json`) repairs once the names whose whole history Alpaca
+serves. Where its reply starts at the rename, the older bars keep their step. Run
+`fd.refresh_adjusted("alpaca")` first: a name it can still move by itself is no longer found after a download.
+
+Alpaca can miss a payout, carry part of it, or drop one it had. Two optional checks against Yahoo
+(`pip install 'photondata[yahoo]'`):
+
+```bash
+photondata refresh --sources alpaca --second-source yahoo    # remembered in this store; "none" turns it off
+photondata check-adjusted SPY EWY TLT                        # read-only, last 10 sessions, one line
+```
+
+- With the second source on, a changed history is written only when every past ex-date step that moved agrees with
+  Yahoo within 0.2% (plus cent rounding). Otherwise, also when Yahoo cannot be reached, the stored history stays and
+  the symbol is in the result's `kept`, with one warning line for all of them.
+- Today's ex-date is always taken from Alpaca, also on a kept history: Yahoo lists it only after the open.
+- `check-adjusted` finds what a refresh cannot see: a payout that both Alpaca and the store lack. Run it after the
+  open. It takes about half a second per symbol and exits 1 when a symbol differs or could not be checked.
+
+Alpaca also corrects bars after the close (a false print in the high or low, a late official close). The source-wide
+refresh therefore asks the last three stored sessions again, once a day, and rewrites only bars whose open, high, low
+or close changed, raw and adjusted, with old and new value in one log line and in the result's `recent_bars`. If more
+than 1% of the names (at least 5) moved by over 0.1%, nothing is rewritten and one warning says so. Volume is left as stored.
+Bars before a ticker's last rename are left alone. `check-adjusted` also names a last bar whose high or low is more
+than 3% outside Yahoo's; it changes nothing.
+
 ### Futures: incremental update (cheap)
 
 ```python
@@ -253,6 +292,17 @@ fd.discover_renames(["QQQ", "META"])
 fd.download_aliases()
 fd.stitch_renames()
 ```
+
+## S&P 500 without a paid key
+
+```python
+sp500 = fd.get(universe="sp500", universe_provider="community", source="yahoo",
+               start="2010-01-01", end="2025-12-31", membership="column", realtime=False)
+sp500.attrs.get("universe_members_without_prices")   # listed members Yahoo has no bars for
+```
+
+Approximate, community-maintained list; Yahoo lacks most delisted stocks, so results can still look
+better than reality. Limits: [reference.md](reference.md#free-sp-500-list-no-key).
 
 ## Ticker changes and reuse (automatic)
 

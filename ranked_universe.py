@@ -30,8 +30,9 @@ import pandas as pd
 from pandas.tseries.offsets import BDay
 
 INTERNAL_RANKED_MEMBERSHIP_COLUMN = "__fd_ranked_membership"
-RANKED_CACHE_SCHEMA_VERSION = 2
+RANKED_CACHE_SCHEMA_VERSION = 4
 RANKED_CACHE_KIND = "ranked_universe"
+THIN_DAY_SESSIONS = 20   # a day is thin with fewer than half the names of the fullest of its last 20 days
 
 _SUPPORTED_METRIC_KINDS = {
     "rolling_dollar_volume": "nominal",
@@ -294,18 +295,17 @@ def effective_min_history(spec: dict) -> int:
 def selector_query_start(start, spec: dict, *, calendar_cushion_sessions: int = 5):
     """Extend the selector query start to cover lag and the full metric lookback.
 
-    v1 uses daily-session semantics without an exchange calendar contract. A small
-    BDay cushion keeps holiday boundaries from dropping usable early request dates.
+    v1 uses daily-session semantics without an exchange calendar contract. A BDay
+    cushion that grows with the history (a year has about 10 holidays) keeps holidays
+    from dropping usable early request dates.
     """
     if start is None:
         return None
     lag = int(spec.get("selector", {}).get("asof_lag_sessions") or 0)
     lookback = int(spec.get("selector", {}).get("metric", {}).get("lookback") or 1)
-    history = max(effective_min_history(spec), lookback) - 1
+    history = max(effective_min_history(spec), lookback, THIN_DAY_SESSIONS) - 1
     sessions_back = lag + history
-    if sessions_back <= 0:
-        return pd.Timestamp(start)
-    return pd.Timestamp(start) - BDay(sessions_back + calendar_cushion_sessions)
+    return pd.Timestamp(start) - BDay(sessions_back + sessions_back // 12 + calendar_cushion_sessions)
 
 
 def ranked_pairs_metric_mode(spec: dict) -> str:
@@ -313,26 +313,18 @@ def ranked_pairs_metric_mode(spec: dict) -> str:
     return _SUPPORTED_METRIC_KINDS[str(metric.get("kind") or "").lower().strip()]
 
 
-def apply_asof_lag_to_pairs(pairs_df: pd.DataFrame, lag_sessions: int, *, calendar_dates=None) -> pd.DataFrame:
-    if lag_sessions <= 0 or pairs_df.empty:
-        return pairs_df.sort_values(["time", "symbol"]).reset_index(drop=True)
-    if calendar_dates is None:
-        dates = pd.DatetimeIndex(pd.to_datetime(pairs_df["time"])).normalize().unique().sort_values()
-    else:
-        dates = pd.DatetimeIndex(pd.to_datetime(calendar_dates)).normalize().unique().sort_values()
-    if len(dates) <= lag_sessions:
-        return pd.DataFrame(columns=["time", "symbol"])
-    mapping = {dates[i]: dates[i + lag_sessions] for i in range(len(dates) - lag_sessions)}
-    shifted = pairs_df.copy()
-    shifted_dates = pd.DatetimeIndex(pd.to_datetime(shifted["time"])).normalize()
-    keep_mask = shifted_dates.isin(mapping)
-    if not keep_mask.any():
-        return pd.DataFrame(columns=["time", "symbol"])
-    shifted = shifted.loc[keep_mask].copy()
-    original_dates = pd.DatetimeIndex(pd.to_datetime(shifted["time"])).normalize()
-    shifted["time"] = original_dates.map(mapping)
-    shifted["time"] = pd.to_datetime(shifted["time"])
-    return shifted.sort_values(["time", "symbol"]).reset_index(drop=True)
+def apply_asof_lag_to_pairs(pairs_df: pd.DataFrame, lag_sessions: int, *, ranked_on: pd.Series) -> pd.DataFrame:
+    """Give each day the list decided ``lag_sessions`` days before it.
+
+    ``ranked_on`` maps every calendar day to the day its decision was ranked on: itself, or the last full day for a
+    thin day.
+    """
+    if pairs_df.empty:
+        return pairs_df
+    days = pd.DataFrame({"day": ranked_on.index, "time": ranked_on.shift(lag_sessions).to_numpy()})
+    out = pairs_df.merge(days, on="time")
+    out["time"] = out.pop("day")
+    return out[pairs_df.columns].sort_values(["time", "symbol"]).reset_index(drop=True)
 
 
 def normalize_universe_materialization(policy: Optional[dict]) -> dict:

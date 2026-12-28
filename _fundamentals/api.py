@@ -33,6 +33,7 @@ from photondata._fundamentals import engine as _engine
 from photondata._fundamentals import fields as _fields
 from photondata._fundamentals import ratios as _ratios
 from photondata._fundamentals.store import FundamentalsStore
+from photondata.source_spec import resolve_source_spec
 from photondata.utils import log
 
 try:  # progress bar, matching core's optional-tqdm pattern
@@ -333,7 +334,9 @@ def fundamentals(fd, symbols=None, *, universe=None, start=None, end=None,
     Grid = the bar store's trading days over ``[start, end]``. ``sync=True``
     downloads MISSING symbols only (never refreshes stale ones); ``sync=False``
     is fully offline. Exactly one of ``symbols``/``universe``; index universes
-    only (ranked -> ValueError).
+    only (ranked -> ValueError). ``bar_source`` default: of Polygon (the longest
+    history) and the source ``fd.get`` uses, the one that holds more of the symbols.
+    No prices at all: an empty panel and one warning.
     """
     syms = _resolve_symbol_set(fd, symbols, universe, start=start, end=end)
     store = _store(fd, source)
@@ -345,14 +348,24 @@ def fundamentals(fd, symbols=None, *, universe=None, start=None, end=None,
         if missing:
             download_fundamentals(fd, missing, source=source)
 
+    if bar_source is None:
+        from photondata.core import _default_price_source
+        held = {s: len(set(syms).intersection(fd._store.list_symbols(s, "1d", adjusted=False)))
+                for s in ("polygon", _default_price_source(syms))}
+        bar_source = max(held, key=held.get) if any(held.values()) else _default_price_source(syms)
     # F5: resolve the bar source once so the reuse-map lookup uses the same
-    # source the bars were read from (equities default → polygon).
-    resolved_bar_source = fd._resolve_source(bar_source or "polygon", None)
+    # source the bars were read from.
+    resolved_bar_source = fd._resolve_source(bar_source, None)
 
     # Build the daily bar grid (close_raw = unadjusted close, stacked).
     bars = fd.get(symbols=sorted(set(syms)), start=start, end=end, timeframe="1d",
                   adjusted=False, stack=True, realtime=False,
                   source=resolved_bar_source, sync=sync)
+    if bars.empty:
+        log.warning("fundamentals: no %s daily prices for %s in this span; bar_source= names another source",
+                    resolved_bar_source, ", ".join(syms[:10]))
+        return pd.DataFrame(columns=list(fields), dtype="float64",
+                            index=pd.MultiIndex.from_arrays([[], []], names=["time", "symbol"]))
     row_index = bars.index
     close_raw = _pivot_close(bars)
 
@@ -423,7 +436,12 @@ def _compute(fd, store, *, row_index, fields, close_raw, source, report_lag,
     """Shared engine call for fundamentals() and join_fundamentals()."""
     symbols = sorted({s for _, s in row_index})
     trading_currency = _trading_currency(store, symbols)
-    reuse_start = _reuse_start_map(fd, symbols, fd._resolve_source(bar_source or "polygon", None))
+    bar_source = fd._resolve_source(bar_source or "polygon", None)
+    reuse_start = _reuse_start_map(fd, symbols, bar_source)
+    close_basis = None
+    if resolve_source_spec(bar_source).provider == "ibkr":   # "raw" is split-adjusted as of the last download
+        state = fd._store.read_state(bar_source)
+        close_basis = {s: state.get(s, {}).get("1d", {}).get("raw", {}).get("last_updated") for s in symbols}
     return _engine.compute_for_index(
         row_index=row_index,
         fields=fields,
@@ -434,6 +452,7 @@ def _compute(fd, store, *, row_index, fields, close_raw, source, report_lag,
         staleness_days=staleness_days,
         ttm_fallback_annual=ttm_fallback_annual,
         reuse_start=reuse_start,
+        close_basis=close_basis,
     )
 
 

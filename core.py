@@ -60,6 +60,7 @@ from photondata.ranked_universe import (
     INTERNAL_RANKED_MEMBERSHIP_COLUMN,
     RANKED_CACHE_KIND,
     RANKED_CACHE_SCHEMA_VERSION,
+    THIN_DAY_SESSIONS,
     apply_asof_lag_to_pairs,
     cache_relevant_source_opts,
     effective_min_history,
@@ -660,6 +661,12 @@ def _to_local_tz_naive(ts: Optional[pd.Timestamp], *, local_tz: str) -> Optional
     if ts.tzinfo is None:
         return ts
     return ts.tz_convert(local_tz).tz_localize(None)
+
+
+def _bound_day(ts, source: str) -> Optional[pd.Timestamp]:
+    """The day a bound falls on, as the midnight label ``source``'s daily rows carry: UTC days for crypto, else New York."""
+    tz = "UTC" if "crypto" in source else "US/Eastern"
+    return None if ts is None else _to_local_tz_naive(ts, local_tz=tz).normalize()
 
 
 def _utc_naive_index_to_et_naive(df: pd.DataFrame) -> pd.DataFrame:
@@ -1659,14 +1666,20 @@ class FlexData:
             return {}
         auction_state = read_auction_state(self._store, source)
         fetch_groups: dict[tuple[pd.Timestamp, pd.Timestamp], list[str]] = {}
+        complete_from: dict[str, pd.Timestamp] = {}
         for symbol, (symbol_start, symbol_end) in bounds.items():
             entry = auction_state.get(symbol, {}) if isinstance(auction_state, dict) else {}
             _, file_end = get_auction_symbol_time_bounds(self._store, symbol, source)
-            complete_through = entry.get("complete_through") if isinstance(entry, dict) else None
-            complete_through = pd.Timestamp(complete_through).normalize() if complete_through else None
-            if file_end is None:
-                complete_through = None
-            fetch_start = symbol_start if complete_through is None else max(symbol_start, complete_through + pd.Timedelta(days=1))
+            first, last = (pd.Timestamp(entry[key]) if file_end is not None and entry.get(key) else None
+                           for key in ("complete_from", "complete_through"))
+            if first is None or last is None or symbol_start > last + pd.Timedelta(days=90):   # one request's span
+                first = fetch_start = symbol_start   # nothing to join: only the days asked for, also on a live read
+            elif symbol_start < first:
+                first = fetch_start = symbol_start   # older days: ask up to the stored stretch's end, one stretch again
+                symbol_end = max(symbol_end, last)
+            else:
+                fetch_start = last + pd.Timedelta(days=1)
+            complete_from[symbol] = first
             if fetch_start <= symbol_end:
                 fetch_groups.setdefault((fetch_start, symbol_end), []).append(symbol)
 
@@ -1701,6 +1714,7 @@ class FlexData:
                     self._store,
                     {symbol: coverage_updates.get(symbol) for symbol in processed_symbols},
                     source,
+                    complete_from=complete_from,
                 )
         return fetch_groups
 
@@ -2269,8 +2283,7 @@ class FlexData:
                                   source_opts: dict) -> pd.DataFrame:
         if start is None or end is None:
             raise ValueError("ranked universe historical cache requires explicit start and end in v1")
-        public_start = pd.Timestamp(parse_date(start)).normalize()
-        public_end = pd.Timestamp(parse_date(end)).normalize()
+        public_start, public_end = _bound_day(start, selector_source), _bound_day(end, selector_source)
         chunk_frames: list[pd.DataFrame] = []
         for chunk_start, chunk_end in self._ranked_chunk_windows(public_start, public_end):
             chunk_pairs = pairs_df.copy()
@@ -2335,11 +2348,12 @@ class FlexData:
         out = pd.concat(chunk_frames).sort_index()
         # Chunks are whole days; trim to the caller's bounds with get()'s rules.
         t = out.index.get_level_values("time")
-        keep = t >= _to_local_tz_naive(parse_date(start), local_tz="US/Eastern")
+        tz = "UTC" if "crypto" in source else "US/Eastern"
+        keep = t >= _to_local_tz_naive(parse_date(start), local_tz=tz)
         if _is_date_only_bound(end):
             keep &= t.normalize() <= public_end
         else:
-            keep &= t < _to_local_tz_naive(parse_date(end), local_tz="US/Eastern")
+            keep &= t < _to_local_tz_naive(parse_date(end), local_tz=tz)
         return out[keep]
 
     def get(self, symbols: Union[str, list[str], None] = None, *,
@@ -2523,7 +2537,8 @@ class FlexData:
                 raw = spec.strip()
                 key = raw.lower()
                 if key in {"sp500", "sp5", "s&p500", "s&p 500"}:
-                    spec = {"kind": "index", "index": "GSPC.INDX", "provider": self._INDEX_PROVIDER_EODHD}
+                    spec = {"kind": "index", "index": "GSPC.INDX",
+                            "provider": self._sp500_shorthand_provider(universe_provider)}
                 elif key.endswith(".indx") or key.endswith(".index"):
                     idx = raw.upper().replace(".INDEX", ".INDX")
                     spec = {"kind": "index", "index": idx, "provider": self._INDEX_PROVIDER_EODHD}
@@ -2604,7 +2619,9 @@ class FlexData:
                     currency=eligibility.get("currency"),
                 )
                 glob = self._store.glob_path(resolved_rank_source, rank_tf, rank_adj)
-                selector_start = selector_query_start(start, spec)
+                # a 09:30 start still reads that day's list
+                first_day, last_day = (_bound_day(day, resolved_rank_source) for day in (start, end))
+                selector_start = selector_query_start(first_day, spec)
                 if materialization.get("cache") and materialization.get("warmup") != "auto" and selector_start is not None:
                     selector_start = pd.Timestamp(selector_start) - pd.offsets.BDay(int(materialization["warmup"]))
                 if sync is not False:
@@ -2628,15 +2645,14 @@ class FlexData:
                         except Exception as exc:
                             log.warning("Ranked selector auto-sync failed: %s. Using local selector data.", exc)
                 start_str = str(selector_start) if selector_start is not None else None
-                end_str = str(parse_date(end)) if end else None
+                end_str = str(last_day) if last_day is not None else None
                 from photondata import query as Q
                 self._warn_if_otc_filter_unavailable(
                     glob,
                     exclude_otc=bool(eligibility.get("exclude_otc", False)),
                 )
-                input_calendar_dates = None
-                if lag_sessions > 0:
-                    input_calendar_dates = Q.ranking_input_dates(glob, start=start_str, end=end_str)
+                ranked_on, skip_dates = self._ranking_days(
+                    glob, resolved_rank_source, rank_tf, start_str, end_str, allowed_symbols)
                 ranked_kwargs = {
                     "top": top,
                     "window": window,
@@ -2645,6 +2661,7 @@ class FlexData:
                     "min_price": min_price,
                     "start": start_str,
                     "end": end_str,
+                    "skip_dates": skip_dates,
                     "ewm_alpha": ewm_alpha,
                     "min_periods": min_periods,
                     "allowed_symbols": allowed_symbols,
@@ -2654,30 +2671,22 @@ class FlexData:
                 }
                 if universe_explain:
                     explain_df = Q.ranked_membership(glob, **ranked_kwargs)
-                    explain_df = apply_asof_lag_to_pairs(
-                        explain_df,
-                        lag_sessions,
-                        calendar_dates=input_calendar_dates,
-                    )
+                    explain_df = apply_asof_lag_to_pairs(explain_df, lag_sessions, ranked_on=ranked_on)
                     pairs_df = explain_df[["time", "symbol"]].copy() if not explain_df.empty else explain_df
                 else:
                     pairs_df = Q.ranked_pairs(glob, **ranked_kwargs)
-                    pairs_df = apply_asof_lag_to_pairs(
-                        pairs_df,
-                        lag_sessions,
-                        calendar_dates=input_calendar_dates,
-                    )
+                    pairs_df = apply_asof_lag_to_pairs(pairs_df, lag_sessions, ranked_on=ranked_on)
                 if not pairs_df.empty:
                     pair_dates = pd.DatetimeIndex(pd.to_datetime(pairs_df["time"])).normalize()
                     if start is not None:
-                        pairs_df = pairs_df.loc[pair_dates >= parse_date(start)].copy()
+                        pairs_df = pairs_df.loc[pair_dates >= first_day].copy()
                         if explain_df is not None and not explain_df.empty:
-                            explain_df = explain_df.loc[pair_dates >= parse_date(start)].copy()
+                            explain_df = explain_df.loc[pair_dates >= first_day].copy()
                         pair_dates = pd.DatetimeIndex(pd.to_datetime(pairs_df["time"])).normalize()
                     if end is not None and not pairs_df.empty:
-                        pairs_df = pairs_df.loc[pair_dates <= parse_date(end)].copy()
+                        pairs_df = pairs_df.loc[pair_dates <= last_day].copy()
                         if explain_df is not None and not explain_df.empty:
-                            explain_df = explain_df.loc[pair_dates <= parse_date(end)].copy()
+                            explain_df = explain_df.loc[pair_dates <= last_day].copy()
                 if pairs_df.empty:
                     raise ValueError("Ranked universe returned empty membership (insufficient local coverage or start too early)")
                 symbols_union = pairs_df["symbol"].astype(str).str.upper().drop_duplicates().tolist()
@@ -2865,6 +2874,8 @@ class FlexData:
                 stale=None,
             )
             if df.empty:
+                if kind == "index":
+                    self._report_unserved_members(df, idx, prov, start, rt_end, [], source)
                 return df
 
             # ③ Merge realtime (bounded)
@@ -2977,6 +2988,9 @@ class FlexData:
                         df[membership_column] = keys.isin(mem_pairs)
                 if adjusted and is_daily_timeframe(timeframe):
                     df = self._drop_member_discontinuities(df, membership_column)
+                if kind == "index":
+                    served = df.index.get_level_values("symbol")[df[membership_column].to_numpy(dtype=bool)]
+                    self._report_unserved_members(df, idx, prov, start, rt_end, served, source)
                 if membership == "filter":
                     df = df[df[membership_column]].copy()
                 # Final column projection: honor user-specified `columns` while ensuring
@@ -3277,13 +3291,13 @@ class FlexData:
                     eff_store_end = _bound_to_utc_naive(eff_end, local_tz=tz, is_end=True) if eff_end is not None else store_end
             df = self._store.read_symbol(source, sym, timeframe, storage_adjusted and sym not in yahoo_raw_symbols,
                                          eff_store_start, eff_store_end, columns)
+            if source_opts and source_opts.get("enhanced") and source == self._EQUITIES_DATABENTO_SOURCE and not is_daily:
+                df = self._join_enhanced_bbo(source, df, sym, eff_store_start, eff_store_end)
             if not is_daily and adjusted and sym not in yahoo_raw_symbols:
                 df = self._adjust_intraday(
                     source, sym, df, eff_start, eff_end,
                     refresh_missing=bool(realtime and sync is not False),
                 )
-            if source_opts and source_opts.get("enhanced") and source == self._EQUITIES_DATABENTO_SOURCE and not is_daily:
-                df = self._join_enhanced_bbo(source, df, sym, eff_store_start, eff_store_end, adjusted)
         else:
             if storage_adjusted and yahoo_raw_symbols:
                 raw_syms = [sym for sym in syms if sym in yahoo_raw_symbols]
@@ -3301,14 +3315,14 @@ class FlexData:
             else:
                 df = self._store.read_symbols(source, syms, timeframe, storage_adjusted,
                                               store_start, store_end, columns)
+            if not df.empty and source_opts and source_opts.get("enhanced") and source == self._EQUITIES_DATABENTO_SOURCE and not is_daily:
+                df = self._join_enhanced_bbo(source, df, syms, store_start, store_end)
             if not df.empty and not is_daily and adjusted:
                 df = self._adjust_intraday_multi(
                     source, df, start_user, end_user,
                     refresh_missing=bool(realtime and sync is not False),
                     unadjusted_symbols=yahoo_raw_symbols,
                 )
-            if not df.empty and source_opts and source_opts.get("enhanced") and source == self._EQUITIES_DATABENTO_SOURCE and not is_daily:
-                df = self._join_enhanced_bbo(source, df, syms, store_start, store_end, adjusted)
             if not df.empty:
                 df = self._apply_entity_post_filter(
                     df, syms, entity, entity_overrides, reuse_map, start_user, end_user,
@@ -3442,10 +3456,8 @@ class FlexData:
     def _adjust_intraday(self, source: str, symbol: str,
                          df_intraday: pd.DataFrame,
                          start, end, *, refresh_missing: bool = False) -> pd.DataFrame:
-        """Adjust intraday bars using daily adjusted/raw close ratio."""
-        # Daily rows are labelled at midnight: a 09:30 start must still read that day's factor.
-        day_start = (_to_local_tz_naive(parse_date(start), local_tz="US/Eastern").normalize()
-                     if start is not None else None)
+        """Adjust intraday prices and joined quotes by the daily adjusted/raw close ratio. ``volume`` stays as traded."""
+        day_start = _bound_day(start, source)   # a 09:30 start must still read that day's factor
         try:
             df_adj = self._store.read_symbol(source, symbol, "1d", True, day_start, end, ["close"])
             df_raw = self._store.read_symbol(source, symbol, "1d", False, day_start, end, ["close"])
@@ -3521,12 +3533,15 @@ class FlexData:
         if missing:
             log.warning(
                 "Intraday adjustment ratio missing for %s rows of %s (%s); "
-                "setting adjusted OHLC to NaN for those rows",
+                "setting adjusted prices to NaN for those rows",
                 missing, len(df), symbol,
             )
-        for col in ["open", "high", "low", "close"]:
+        for col in ["open", "high", "low", "close", "vwap", "bid_px", "ask_px", "mid", "spread"]:
             if col in df.columns:
                 df[col] = df[col] * df["_adj_ratio"]
+        for col in ["bid_sz", "ask_sz"]:
+            if col in df.columns:
+                df[col] = df[col] / df["_adj_ratio"]
         return df.drop(columns=["_adj_ratio"])
 
     def _adjust_intraday_futures(self, source: str, symbol: str,
@@ -3572,8 +3587,8 @@ class FlexData:
                  "spread", "mid", "spread_bps"]
 
     def _join_enhanced_bbo(self, source: str, df: pd.DataFrame,
-                            symbols, start, end, adjusted: bool) -> pd.DataFrame:
-        """Left-join BBO-1m data onto OHLCV-1m and optionally adjust for splits.
+                            symbols, start, end) -> pd.DataFrame:
+        """Left-join raw BBO-1m data onto raw OHLCV-1m; ``_adjust_intraday`` then adjusts both.
         Handles both single-symbol (DatetimeIndex) and multi-symbol (MultiIndex) dfs.
         """
         syms = [symbols] if isinstance(symbols, str) else symbols
@@ -3595,58 +3610,7 @@ class FlexData:
         bbo_keep = [c for c in self._BBO_COLS if c in bbo_df.columns]
         if not bbo_keep:
             return df
-        df = df.join(bbo_df[bbo_keep], how="left")
-        if adjusted:
-            if multi:
-                df = self._adjust_enhanced_multi(source, df, start, end)
-            else:
-                df = self._adjust_enhanced_single(source, df, symbols, start, end)
-        return df
-
-    def _adjust_enhanced_single(self, source: str, df: pd.DataFrame,
-                                  symbol: str, start, end) -> pd.DataFrame:
-        """Adjust BBO columns for splits for a single symbol."""
-        if df.empty:
-            return df
-        sym = symbol if isinstance(symbol, str) else symbol[0]
-        try:
-            df_adj = self._store.read_symbol(source, sym, "1d", True, start, end, ["close"])
-            df_raw = self._store.read_symbol(source, sym, "1d", False, start, end, ["close"])
-        except FileNotFoundError:
-            return df
-        ratio = (df_adj["close"] / df_raw["close"].replace(0, pd.NA)).rename("adj_ratio")
-        ratio.index = ratio.index.normalize()
-        utc = pd.DatetimeIndex(pd.to_datetime(df.index)).tz_localize("UTC")
-        et_dates = utc.tz_convert("America/New_York").normalize().tz_localize(None)
-        adj_ratio = pd.to_numeric(pd.Index(et_dates).map(ratio), errors="coerce").values
-        inv_ratio = 1.0 / pd.Series(adj_ratio).replace(0, pd.NA)
-        for col in ("bid_px", "ask_px", "mid"):
-            if col in df.columns:
-                df[col] = df[col] * adj_ratio
-        for col in ("bid_sz", "ask_sz"):
-            if col in df.columns:
-                df[col] = df[col] * inv_ratio.values
-        return self._recompute_enhanced_derived(df)
-
-    def _adjust_enhanced_multi(self, source: str, df: pd.DataFrame,
-                                 start, end) -> pd.DataFrame:
-        """Adjust BBO columns for splits across multiple symbols."""
-        parts = []
-        for sym in df.index.get_level_values("symbol").unique():
-            sub = df.xs(sym, level="symbol")
-            sub = self._adjust_enhanced_single(source, sub, sym, start, end)
-            sub["symbol"] = sym
-            sub = sub.reset_index().set_index(["time", "symbol"])
-            parts.append(sub)
-        return pd.concat(parts).sort_index() if parts else df
-
-    @staticmethod
-    def _recompute_enhanced_derived(df: pd.DataFrame) -> pd.DataFrame:
-        if "spread" in df.columns and "ask_px" in df.columns and "bid_px" in df.columns:
-            df["spread"] = df["ask_px"] - df["bid_px"]
-        if "spread_bps" in df.columns and "spread" in df.columns and "mid" in df.columns:
-            df["spread_bps"] = (df["spread"] / df["mid"].replace(0, pd.NA)) * 10_000
-        return df
+        return df.join(bbo_df[bbo_keep], how="left")
 
     def _adjust_intraday_multi(self, source, df, start, end, *, refresh_missing: bool = False,
                                unadjusted_symbols=()):
@@ -4496,14 +4460,14 @@ class FlexData:
                             try:
                                 # Rebuild adjusted over all stored raw bars so one basis covers every bar.
                                 raw_all = self._store.read_symbol(source, sym, "1d", False).reset_index()
-                                first = str(pd.to_datetime(raw_all["time"]).min().date())
-                                factors = db_conn.download_adjustment_factors(
-                                    [sym], first, end_str, event_types=evt_types)
+                                days = pd.to_datetime(raw_all["time"]).dt.normalize()
+                                first, last = str(days.min().date()), str(days.max().date())
+                                factors = db_conn.download_adjustment_factors(   # the request's end is exclusive
+                                    [sym], first, str((days.max() + pd.Timedelta(days=1)).date()), event_types=evt_types)
                                 factors_for_cum = factors.rename(columns={"time": "ex_date"})
-                                cum = _compute_cum_factors(factors_for_cum, first, end_str)
+                                cum = _compute_cum_factors(factors_for_cum, first, last)
                                 df_adj = raw_all.copy()
-                                dates = pd.to_datetime(df_adj["time"]).dt.normalize()
-                                mapped = dates.map(cum)
+                                mapped = days.map(cum)
                                 for col in ("open", "high", "low", "close"):
                                     df_adj[col] = raw_all[col] * mapped.values
                                 self._store.write_symbol(source, sym, df_adj, "1d", True)
@@ -4737,6 +4701,7 @@ class FlexData:
 
     _ADJ_EARLIEST_REFRESH_HOUR_ET = 6
     _DIFF_DETECT_MAX_COMPARE_LAG_BDAYS = 5
+    _DIFF_DETECT_OLDER_BAR_BDAYS = (250, 60, 5)
 
     @staticmethod
     def _adj_refresh_target() -> pd.Timestamp:
@@ -4918,6 +4883,10 @@ class FlexData:
             rel_diff = abs(cached_close - remote_val) / max(abs(cached_close), 1e-8)
             if rel_diff > threshold:
                 changed.append(sym)
+        if is_polygon or isinstance(connector, AlpacaConnector):
+            seen = set(changed)
+            changed += self._older_bar_changed(
+                source, connector, [s for s in living if s not in seen], compare_ts)
         if changed:
             log.info("diff-detect: %d/%d symbols need adjusted refresh: %s",
                      len(changed), len(syms),
@@ -4926,8 +4895,137 @@ class FlexData:
             log.info("diff-detect: all %d symbols have current adjustments", len(syms))
         return changed
 
-    def _rename_refresh_start(self, source, symbol, connector):
-        """Keep the predecessor's stitched span outside a canonical refresh."""
+    def _older_bar_changed(self, source: str, connector, syms: list[str], compare_ts) -> list[str]:
+        """The last bar alone misses a payout or split: once an update has appended it with the new factor in it, it
+        matches for good while every older bar stays unadjusted. One bar a year back moves with every ex-date since
+        then, also with one the provider adds or corrects late. A name without that bar (listed since) is compared
+        a quarter back, then a week back; so is a hand-joined name whose bar there is from before its rename."""
+        from photondata.connectors.polygon import PolygonConnector
+        from photondata.sessions import is_us_equity_trading_day
+        changed, left = [], list(syms)
+        for days_back in self._DIFF_DETECT_OLDER_BAR_BDAYS:
+            if not left:
+                break
+            day = compare_ts - pd.tseries.offsets.BDay(days_back)
+            while not is_us_equity_trading_day(day):
+                day -= pd.Timedelta(days=1)
+            date = str(day.date())
+            try:
+                remote = (connector.grouped_daily(date, adjusted=True) if isinstance(connector, PolygonConnector) else
+                          connector.download_bars_multi(left, "1d", start=date, end=date, adjusted=True))
+            except Exception as exc:
+                log.warning("diff-detect: older bar %s not compared: %s", date, exc)
+                break
+            fresh = {} if remote.empty else dict(
+                zip(remote["symbol"].astype(str).str.upper(), remote["close"].astype(float)))
+            compared = set()
+            for sym in left:
+                if sym.upper() not in fresh:
+                    continue
+                try:
+                    stored = self._store.read_symbol(source, sym, "1d", True, date, date, ["close"])
+                except Exception:
+                    continue   # the last-bar check has already named an unreadable file
+                if stored.empty:
+                    continue
+                close = float(stored["close"].iloc[-1])
+                if abs(close - fresh[sym.upper()]) > 1e-6 * max(abs(close), 1e-8):
+                    if date < (self._rename_guard_start(source, sym) or ""):
+                        continue
+                    changed.append(sym)
+                compared.add(sym)
+            left = [s for s in left if s not in compared]
+        return changed
+
+    def _keep_or_take(self, source, symbol, timeframe, fresh, connector, yahoo_down: list):
+        """Second-source check of one refreshed adjusted history (see ``_adjusted_check``).
+
+        Returns (note, updates). An empty note: the fresh history may be written. Otherwise the stored history is
+        kept, with only today's step applied when there is one, and the note says which step disagreed.
+        """
+        from photondata import _adjusted_check as check
+        path = self._store._symbol_path(source, timeframe, True, symbol)
+        if not path.exists():
+            return "", []
+        fresh = self._store._prepare_for_write(fresh, symbol)
+        stored = pd.read_parquet(path)
+        old, new = check.closes(stored), check.closes(fresh)
+        raw = connector.download_bars(symbol, timeframe, str(new.index[0].date()), str(new.index[-1].date()), False)
+        if raw.empty:
+            raise ValueError("raw bars for the ex-date check are not available")   # failed: the next read retries
+        raw = check.closes(raw)
+        dates, shift = check.compare(old, new, raw)
+        if not len(dates):
+            return "", []
+        if yahoo_down:
+            note = f"{dates[-1].date()} not checked: Yahoo not reachable"
+        else:
+            yahoo = self._get_connector("yahoo")
+            try:
+                second = yahoo.adjustment_factor(symbol, dates[0])
+            except Exception as exc:
+                if isinstance(exc, yahoo._transient_errors):
+                    yahoo_down.append(symbol)   # five tries failed: do not repeat them for every symbol
+                note = f"{dates[-1].date()} not checked: {_failure_reason(exc)}"
+            else:
+                wrong = check.disagreements(dates, (new / raw).dropna(), second, new)
+                if not wrong:
+                    return "", []
+                note = check.describe(wrong, source)
+        if shift is None or abs(shift - 1) <= check.TOLERANCE / 10:
+            return note, []
+        with self._store.file_lock(source, path):
+            if not pd.read_parquet(path).equals(stored):
+                return f"{note}; today's step not applied, the file was written meanwhile", []
+            out = check.shifted(stored, fresh, shift)
+            self._store.write_symbol(source, symbol, out, timeframe, True)
+        return f"{note}; today's step {1 - shift:.2%} applied", [
+            (symbol, timeframe, True, str(out["time"].min()), str(out["time"].max()))]
+
+    def check_adjusted(self, symbols, source: str = "alpaca", sessions: int = 10) -> dict:
+        """Read-only: compare every ex-date step of the last ``sessions`` stored daily bars with Yahoo.
+
+        Finds what a refresh cannot see: a payout the provider never had, or had only in part. Run it after the
+        open, when Yahoo lists the day's ex-dates. Also names a last stored bar whose raw high or low lies more than
+        3% outside Yahoo's (a false print the provider may still correct). Logs one line and returns
+        {"checked", "wrong", "outside", "unchecked"}.
+        """
+        from photondata import _adjusted_check as check
+        yahoo = self._get_connector("yahoo")
+        symbols = normalize_symbols(symbols)
+        wrong, outside, unchecked = {}, {}, {}
+        for symbol in symbols:
+            try:
+                bars = {lane: pd.read_parquet(self._store._symbol_path(source, "1d", lane, symbol))
+                        for lane in (True, False)}
+                adjusted, raw = check.closes(bars[True]), check.closes(bars[False])
+                factor = (adjusted / raw).dropna().iloc[-(sessions + 1):]
+                reference = yahoo.reference_bars(symbol, factor.index[0])
+                if note := check.outside_range(bars[False].iloc[-1], reference):
+                    outside[symbol] = note
+                second = reference["factor"]
+                factor = factor[factor.index.isin(second.index)]
+                if len(factor) < 2:
+                    raise ValueError("fewer than 2 days shared with Yahoo")
+                bad = check.disagreements(factor.index[1:], factor, second, adjusted)
+                if bad:
+                    wrong[symbol] = check.describe(bad, "stored")
+            except Exception as exc:
+                unchecked[symbol] = _failure_reason(exc)
+        def listed(found):
+            return "; ".join(f"{s} {text}" for s, text in found.items()) or "none"
+        (log.warning if wrong or outside or unchecked else log.info)(
+            "adjusted check %s: %d names, %d differ from Yahoo: %s; last high/low outside Yahoo's: %s; not checked: %s",
+            source, len(symbols), len(wrong), listed(wrong), listed(outside), sorted(unchecked) or "none")
+        return {"checked": len(symbols) - len(unchecked), "wrong": wrong, "outside": outside, "unchecked": unchecked}
+
+    def _rename_guard_start(self, source, symbol):
+        """The last rename day of a hand-joined history; the refresh leaves the bars before it alone.
+
+        Not for Alpaca: it mostly serves the whole history under the new ticker, and a refresh from the rename on would
+        leave every later payout and split out of the bars before it."""
+        if source == "alpaca":
+            return None
         # read_rename_map drops an invalid chain with a warning, so that symbol refreshes without the guard.
         try:
             segments = self._store.read_rename_map(source).get(symbol, [])
@@ -4936,7 +5034,13 @@ class FlexData:
             return None
         if not segments or not segments[-1].get("start"):
             return None
-        start = segments[-1]["start"]
+        return segments[-1]["start"]
+
+    def _rename_refresh_start(self, source, symbol, connector):
+        """``_rename_guard_start``, with a warning when a later split needs the history joined again."""
+        start = self._rename_guard_start(source, symbol)
+        if start is None:
+            return None
         from photondata.connectors.polygon import PolygonConnector
         try:
             if isinstance(connector, PolygonConnector):
@@ -4953,6 +5057,31 @@ class FlexData:
         except Exception as exc:
             log.warning("Could not check post-rename splits for %s: %s", symbol, exc)
         return start
+
+    def _with_older_sessions(self, source, symbol, timeframe, fresh):
+        """A refreshed adjusted history plus the stored sessions from before its first bar (Alpaca's history of a
+        ticker can start later, a Polygon plan serves only its last years), moved by the change of the first session
+        both have.
+
+        An ex-date exactly on that session cannot be seen. A reply that ends before the stored history is refused;
+        the next refresh asks again."""
+        path = self._store._symbol_path(source, timeframe, True, symbol)
+        if not path.exists():
+            return fresh
+        stored = pd.read_parquet(path)
+        last, stored_last = fresh["time"].max(), stored["time"].max()
+        if last < stored_last:
+            raise ValueError(f"{symbol}/{timeframe}: the adjusted reply ends {last.date()}, before the stored "
+                             f"{stored_last.date()}; the stored history is kept")
+        older = stored[stored["time"] < fresh["time"].min()].copy()
+        if older.empty:
+            return fresh
+        both = fresh.merge(stored, on="time", suffixes=("", "_stored")).head(1)
+        for col in older.columns.intersection(["open", "high", "low", "close", "vwap", "volume"]):
+            by = "volume" if col == "volume" else "close"   # volume moves with splits only, prices also with payouts
+            change = (both[by] / both[f"{by}_stored"]).max()
+            older[col] = older[col] * (change if np.isfinite(change) and change > 0 else 1.0)
+        return pd.concat([older, fresh], ignore_index=True)
 
     def _write_yahoo_daily_refresh(self, symbol, timeframe, df, *, paired=False):
         source = "yahoo"
@@ -4975,7 +5104,8 @@ class FlexData:
 
     def refresh_adjusted(self, sources: Union[str, list[str], None] = None,
                          *, symbols: Union[str, list[str], None] = None,
-                         max_workers: int = 8, force: bool = False) -> dict:
+                         max_workers: int = 8, force: bool = False,
+                         second_source: str | None = None) -> dict:
         """Re-download adjusted daily data to reflect overnight corporate actions.
         Uses diff-detect to only re-download symbols whose adjustments actually
         changed. Skips if already refreshed today (override with force=True).
@@ -4983,7 +5113,17 @@ class FlexData:
         ``symbols=None`` is explicit source-wide maintenance and advances the
         source-wide daily stamp. A symbol subset checks and refreshes only that
         subset and does not claim that the rest of the source was refreshed.
+
+        ``second_source="yahoo"`` (needs the optional ``yahoo`` extra; ``"none"`` turns it off) is remembered in
+        the store for every later refresh. A changed history is then written only when each past ex-date step that
+        moved agrees with Yahoo within 0.2%; otherwise the stored history stays (today's step is still applied)
+        and the symbol is in the result's ``kept``, with one warning line for all of them.
+
+        Alpaca, source-wide only: the last three stored sessions are asked again first and bars the provider
+        corrected are rewritten, raw and adjusted (see ``_recent_bars``; the result's ``recent_bars``).
         """
+        if second_source not in (None, "yahoo", "none"):
+            raise ValueError("second_source must be 'yahoo' or 'none'")
         requested_symbols = None
         if symbols is not None:
             raw_symbols = [symbols] if isinstance(symbols, str) else list(symbols)
@@ -5012,6 +5152,13 @@ class FlexData:
                 log.debug("refresh_adjusted(%s): skipped: %s", source, reason)
                 results[source] = {"status": "skipped", "refreshed": 0, "reason": reason}
                 continue
+            if second_source is not None:
+                with self._store.file_lock(source, self._store._meta_path(source)):
+                    meta = self._store.read_meta(source)
+                    meta["adjusted_second_source"] = second_source
+                    self._store.write_meta(source, meta)
+            checked_by_yahoo = (source != "yahoo"
+                                and self._store.read_meta(source).get("adjusted_second_source") == "yahoo")
             if not force and not self._adj_refresh_needed(source, requested_symbols):
                 log.info("refresh_adjusted(%s): already current, skipping", source)
                 results[source] = {"status": "skipped", "refreshed": 0}
@@ -5082,6 +5229,17 @@ class FlexData:
                 except Exception as exc:  # advisory: keep the adjusted refresh going
                     log.warning("refresh_adjusted(%s): ticker change sync failed: %s", source, exc)
                     ticker_note = {"status": "error", "error": _failure_reason(exc)}
+            recent_note = None
+            if requested_symbols is None:
+                from photondata.connectors.alpaca import AlpacaConnector
+                if isinstance(connector, AlpacaConnector):
+                    from photondata import _recent_bars
+                    try:
+                        recent_note = _recent_bars.reask(self._store, source, connector,
+                                                         {s: state[s] for s in state_symbols})
+                    except Exception as exc:  # advisory: keep the adjusted refresh going
+                        log.warning("refresh_adjusted(%s): stored bars not re-checked: %s", source, exc)
+                        recent_note = {"stopped": _failure_reason(exc)}
             target = self._adj_refresh_target()
             unchecked = [s for s in adj_syms if force or
                          (source, target, s) not in self._adj_diff_checked]
@@ -5098,6 +5256,8 @@ class FlexData:
                                    "checked": len(adj_syms)}
                 if ticker_note is not None:
                     results[source]["ticker_changes"] = ticker_note
+                if recent_note is not None:
+                    results[source]["recent_bars"] = recent_note
                 continue
             end_str = str(pd.Timestamp.now("US/Eastern").date())
             success, failed, failed_syms = 0, len(unresolved), list(unresolved)
@@ -5106,6 +5266,8 @@ class FlexData:
             }
             state_updates: list[tuple] = []
             yahoo_kinds = _yahoo_symbol_kinds(source, changed)
+            kept: dict[str, str] = {}
+            yahoo_down: list[str] = []
 
             def _refresh_one(sym):
                 local_updates = []
@@ -5147,6 +5309,14 @@ class FlexData:
                             if source == "yahoo" and not rename_start:
                                 local_updates.extend(self._write_yahoo_daily_refresh(sym, tf, df, paired=paired))
                                 continue
+                            if source in ("alpaca", "polygon") and not rename_start:
+                                df = self._with_older_sessions(source, sym, tf, df)
+                            if checked_by_yahoo:
+                                note, updates = self._keep_or_take(source, sym, tf, df, connector, yahoo_down)
+                                if note:
+                                    kept[sym] = note
+                                    local_updates.extend(updates)
+                                    continue
                             if rename_start:
                                 actual_start, actual_end = self._store.replace_span(source, sym, df, tf, True)
                             else:
@@ -5203,6 +5373,12 @@ class FlexData:
             }
             if ticker_note is not None:
                 results[source]["ticker_changes"] = ticker_note
+            if recent_note is not None:
+                results[source]["recent_bars"] = recent_note
+            if kept:
+                results[source]["kept"] = dict(sorted(kept.items()))
+                log.warning("refresh_adjusted(%s): kept the stored history of %d names, Yahoo does not confirm the "
+                            "new one: %s", source, len(kept), "; ".join(f"{s} {n}" for s, n in sorted(kept.items())))
             if failed_syms:
                 results[source]["failure_reasons"] = {
                     symbol: failure_reasons[symbol] for symbol in failed_syms
@@ -5898,6 +6074,8 @@ class FlexData:
                                         ok = False
                                         continue
                                 if not df.empty:
+                                    if source in ("alpaca", "polygon") and not rename_start:
+                                        df = self._with_older_sessions(source, sym, tf, df)
                                     cap = df.attrs.pop("flexdata_capped", None)
                                     if source == "yahoo" and not rename_start:
                                         local_updates.extend(self._write_yahoo_daily_refresh(sym, tf, df))
@@ -8106,6 +8284,44 @@ class FlexData:
 
     # ── UNIVERSE / SQL ────────────────────────────────────────────────
 
+    def _ranking_days(self, glob: str, source: str, timeframe: str, start, end, allowed_symbols):
+        """The one rule for which stored days are ranked: ``(ranked_on, days to skip)``.
+
+        Skipped are days the exchange was closed (US stock sources; the session table starts in 2000) and thin days,
+        as after a refresh of only some symbols: fewer than half the names of the fullest of the last 20 days, so no
+        later bar changes the answer. ``ranked_on`` maps each remaining day to itself, a thin one to the last full day.
+        """
+        from photondata import query as Q
+        if timeframe != "1d":
+            return pd.Series(dtype="datetime64[ns]"), []
+        names = Q.ranking_input_counts(glob, start=start, end=end, allowed_symbols=allowed_symbols)
+        skip = names.index[:0]
+        if not ("crypto" in source or "futures" in source or self._is_non_us_source(source)):
+            from photondata.sessions import _get_xnys_calendar
+            sessions = _get_xnys_calendar().closes.index
+            skip = names.index[(names.index >= sessions[0]) & ~names.index.isin(sessions)]
+            names = names.drop(skip)
+        thin = names.index[names < names.rolling(THIN_DAY_SESSIONS, min_periods=1).max() / 2]
+        if "futures" in source:
+            thin = thin[:0]   # few names, each with its own holidays: every stored day counts
+        if len(thin):
+            log.warning("%s: %d day(s) have bars for fewer than half of the names, newest %s with %d; "
+                        "ranked lists of such a day are those of the last full day",
+                        source, len(thin), thin[-1].date(), names[thin[-1]])
+        days = names.index.to_series()
+        return days.mask(days.isin(thin)).ffill(), skip.union(thin)
+
+    @staticmethod
+    def _ranking_start(start, timeframe: str, window: int, min_history_sessions, min_valid_bars_pct) -> Optional[str]:
+        """First bar a ranking reads: for daily bars far enough before ``start`` that its first day has a full window."""
+        if not start:
+            return None
+        start = parse_date(start)
+        if timeframe == "1d":
+            start = selector_query_start(start, {"selector": {"metric": {"lookback": window}, "eligibility": {
+                "min_history_sessions": min_history_sessions, "min_valid_bars_pct": min_valid_bars_pct}}})
+        return str(start)
+
     def universe_diagnostics(self, *, universe: dict, start=None, end=None,
                              source: str = "polygon", market: Optional[str] = None,
                              sync: Union[bool, str] = False,
@@ -8152,7 +8368,8 @@ class FlexData:
             currency=eligibility.get("currency"),
         )
         glob = self._store.glob_path(resolved_rank_source, rank_tf, rank_adj)
-        selector_start = selector_query_start(start, spec)
+        first_day, last_day = (_bound_day(day, resolved_rank_source) for day in (start, end))
+        selector_start = selector_query_start(first_day, spec)
         if sync is not False:
             selector_syms = self._ranked_selector_sync_symbols(
                 resolved_rank_source,
@@ -8174,14 +8391,13 @@ class FlexData:
                 except Exception as exc:
                     log.warning("Ranked selector auto-sync failed: %s. Using local selector data.", exc)
         start_str = str(selector_start) if selector_start is not None else None
-        end_str = str(parse_date(end)) if end else None
+        end_str = str(last_day) if last_day is not None else None
         self._warn_if_otc_filter_unavailable(
             glob,
             exclude_otc=bool(eligibility.get("exclude_otc", False)),
         )
-        input_calendar_dates = None
-        if lag_sessions > 0:
-            input_calendar_dates = Q.ranking_input_dates(glob, start=start_str, end=end_str)
+        ranked_on, skip_dates = self._ranking_days(
+            glob, resolved_rank_source, rank_tf, start_str, end_str, allowed_symbols)
         diag = Q.ranked_diagnostics(
             glob,
             top=top,
@@ -8191,6 +8407,7 @@ class FlexData:
             min_price=min_price,
             start=start_str,
             end=end_str,
+            skip_dates=skip_dates.difference(ranked_on.index),   # a thin day is shown with its own counts
             ewm_alpha=ewm_alpha,
             min_periods=min_periods,
             allowed_symbols=allowed_symbols,
@@ -8202,7 +8419,7 @@ class FlexData:
             return diag
         diag["decision_time"] = pd.to_datetime(diag["time"]).dt.normalize()
         if lag_sessions > 0:
-            dates = pd.DatetimeIndex(pd.to_datetime(input_calendar_dates)).normalize().unique().sort_values()
+            dates = ranked_on.index
             if len(dates) <= lag_sessions:
                 return diag.iloc[0:0].copy()
             mapping = {dates[i]: dates[i + lag_sessions] for i in range(len(dates) - lag_sessions)}
@@ -8214,9 +8431,9 @@ class FlexData:
             diag["time"] = decision_dates[keep_mask].map(mapping)
         diag["time"] = pd.to_datetime(diag["time"]).dt.normalize()
         if start is not None:
-            diag = diag.loc[diag["time"] >= parse_date(start)].copy()
+            diag = diag.loc[diag["time"] >= first_day].copy()
         if end is not None and not diag.empty:
-            diag = diag.loc[diag["time"] <= parse_date(end)].copy()
+            diag = diag.loc[diag["time"] <= last_day].copy()
         return diag.sort_values("time").reset_index(drop=True)
 
     def universe(self, *, top: int = None, quantile: tuple = None,
@@ -8264,6 +8481,7 @@ class FlexData:
                 raise ValueError("rank must satisfy rank_min >= 1 and rank_max >= rank_min")
         start_str = str(parse_date(start)) if start else None
         end_str = str(parse_date(end)) if end else None
+        adjusted = adjusted and "crypto" not in source   # crypto has raw bars only
         # Ranking uses raw by default (more accurate historical nominal)
         rank_adj = rank_adjusted
         glob = self._store.glob_path(source, timeframe, rank_adj)
@@ -8280,48 +8498,54 @@ class FlexData:
             primary_exchanges=primary_exchanges,
             currency=currency,
         )
+        rank_start = self._ranking_start(start, timeframe, window, min_history_sessions, min_valid_bars_pct)
+        _, skip_dates = self._ranking_days(glob, source, timeframe, rank_start, end_str, allowed_symbols)
         if top is not None:
             self._warn_if_otc_filter_unavailable(glob, exclude_otc=exclude_otc)
-            df = Q.universe_top_n(glob, top, window, method, min_price, start_str, end_str,
+            df = Q.universe_top_n(glob, top, window, method, min_price, rank_start, end_str,
                                   ewm_alpha, by=by, allowed_symbols=allowed_symbols,
                                   min_history_sessions=min_history_sessions,
                                   min_valid_bars_pct=min_valid_bars_pct,
-                                  exclude_otc=exclude_otc)
+                                  exclude_otc=exclude_otc, skip_dates=skip_dates)
         elif quantile is not None:
             self._warn_if_otc_filter_unavailable(glob, exclude_otc=exclude_otc)
             df = Q.universe_quantile(glob, quantile[0], quantile[1], window, method,
-                                     min_price, start_str, end_str, ewm_alpha, by=by,
+                                     min_price, rank_start, end_str, ewm_alpha, by=by,
                                      allowed_symbols=allowed_symbols,
                                      min_history_sessions=min_history_sessions,
                                      min_valid_bars_pct=min_valid_bars_pct,
-                                     exclude_otc=exclude_otc)
+                                     exclude_otc=exclude_otc, skip_dates=skip_dates)
         else:
             self._warn_if_otc_filter_unavailable(glob, exclude_otc=exclude_otc)
             df = Q.universe_rank_range(glob, rank[0], rank[1], window, method,
-                                       min_price, start_str, end_str, ewm_alpha, by=by,
+                                       min_price, rank_start, end_str, ewm_alpha, by=by,
                                        allowed_symbols=allowed_symbols,
                                        min_history_sessions=min_history_sessions,
                                        min_valid_bars_pct=min_valid_bars_pct,
-                                       exclude_otc=exclude_otc)
+                                       exclude_otc=exclude_otc, skip_dates=skip_dates)
+        df["time"] = pd.to_datetime(df["time"])
+        if start:
+            df = df[df["time"] >= parse_date(start)]
         if df.empty:
             return df
-        df["time"] = pd.to_datetime(df["time"])
+        end_str = str(df["time"].max())   # `include` rows stop here too: the live bar goes to the last day's names
         result = df.set_index(["time", "symbol"]).sort_index()
-        # If user wants adjusted OHLCV but ranking was on raw, swap the price data
-        if adjusted and not rank_adj:
-            adj_glob = self._store.glob_path(source, timeframe, True)
-            try:
-                adj_syms = result.index.get_level_values("symbol").unique().tolist()
-                adj_df = Q.fetch_symbols_data(adj_glob, adj_syms, start_str, end_str)
-                adj_df["time"] = pd.to_datetime(adj_df["time"])
-                adj_df = adj_df.set_index(["time", "symbol"]).sort_index()
-                # Replace OHLCV with adjusted values where available
-                common = result.index.intersection(adj_df.index)
-                for col in ["open", "high", "low", "close", "volume"]:
-                    if col in adj_df.columns:
-                        result.loc[common, col] = adj_df.loc[common, col]
-            except Exception as e:
-                log.warning("Could not swap to adjusted prices: %s", e)
+        # Ranked on raw bars: give the adjusted ones back. A raw price beside adjusted ones would read as a jump.
+        if adjusted and not rank_adj and not is_daily_timeframe(timeframe):
+            log.warning("universe(): %s prices are as traded; fd.get(universe=..., adjusted=True) adjusts them", timeframe)
+        elif adjusted and not rank_adj:
+            cols = ["open", "high", "low", "close", "volume"]
+            adj_df = Q.fetch_symbols_data(self._store.glob_path(source, timeframe, True),
+                                          result.index.unique("symbol").tolist(), start_str, end_str)
+            adj_df["time"] = pd.to_datetime(adj_df["time"])
+            kinds = _yahoo_symbol_kinds(source, result.index.unique("symbol"))   # its indices, futures: raw bars only
+            raw_only = result.index.isin([s for s, kind in kinds.items() if kind != "equity"], level="symbol")
+            result[cols] = pd.concat([adj_df.set_index(["time", "symbol"])[cols],
+                                      result.loc[raw_only, cols]]).reindex(result.index)
+            missing = result.index[result["close"].isna()].get_level_values("symbol")
+            if len(missing):
+                log.warning("%s: %d ranked row(s) have no adjusted bar, their prices and volume are empty: %s",
+                            source, len(missing), ", ".join(missing.unique()[:20]))
         # Handle include symbols
         if include:
             include_syms = normalize_symbols(include)
@@ -8413,18 +8637,22 @@ class FlexData:
             currency=currency,
         )
         as_of_str = str(parse_date(as_of).date()) if as_of else None
-        start_str = str(parse_date(start).date()) if start else None
+        start_str = self._ranking_start(start, timeframe, window, min_history_sessions, min_valid_bars_pct)
         end_str = str(parse_date(end).date()) if end else None
         glob = self._store.glob_path(source, timeframe, adjusted)
         self._warn_if_otc_filter_unavailable(glob, exclude_otc=exclude_otc)
+        end_str = min(filter(None, (as_of_str, end_str)), default=None)
+        ranked_on, skip_dates = self._ranking_days(glob, source, timeframe, start_str, end_str, allowed_symbols)
+        if start and timeframe == "1d" and not (ranked_on.index >= parse_date(start)).any():
+            return []
         df = Q.top_symbols_by_volume(
             glob_path=glob,
             top=top,
             window=window,
-            as_of=as_of_str,
             min_price=min_price,
             start=start_str,
             end=end_str,
+            skip_dates=skip_dates,
             allowed_symbols=allowed_symbols,
             min_history_sessions=min_history_sessions,
             min_valid_bars_pct=min_valid_bars_pct,
@@ -8438,6 +8666,7 @@ class FlexData:
 
     _INDEX_CACHE_SCHEMA_VERSION = 1
     _INDEX_PROVIDER_EODHD = "eodhd"
+    _INDEX_PROVIDER_COMMUNITY = "community"   # free S&P 500 list, see photondata._sp500_community
     _INDEX_OPEN_END = pd.Timestamp.max.normalize()
     _INDEX_CACHE_MAX_AGE = pd.Timedelta(days=30)
     _INDEX_CLASS_SHARE_RE = re.compile(r"^([A-Z]+)-([A-Z]{1,2})$")
@@ -8555,16 +8784,20 @@ class FlexData:
                 return pd.DataFrame(), meta
         return df, meta
 
-    def _write_index_cache(self, *, provider: str, index: str, df: pd.DataFrame):
+    def _write_index_cache(self, *, provider: str, index: str, df: pd.DataFrame,
+                           extra: Optional[dict] = None):
         data_p, meta_p = self._index_cache_paths(provider=provider, index=index)
         data_p.parent.mkdir(parents=True, exist_ok=True)
+        import pyarrow.parquet as pq
+        from photondata._index_end_dates import marked_table
         with atomic_replace(data_p) as tmp:
-            df.to_parquet(tmp, index=False)
+            pq.write_table(marked_table(df), tmp)
         meta = {
             "schema_version": self._INDEX_CACHE_SCHEMA_VERSION,
             "provider": str(provider),
             "index": str(index),
             "fetched_at": pd.Timestamp.now("UTC").isoformat(),
+            **(extra or {}),
         }
         with atomic_replace(meta_p) as meta_tmp:
             with open(meta_tmp, "w") as f:
@@ -8689,8 +8922,18 @@ class FlexData:
         if isinstance(provider, dict):
             return events
         corrections = ticker_history.load_overrides()["membership"].get(str(index).strip().upper())
-        return ticker_history.translate_index_events(
-            events, ticker_history.membership_aliases(self._provider_rename_maps()), corrections)
+        if str(provider).lower().strip() != self._INDEX_PROVIDER_COMMUNITY:
+            return ticker_history.translate_index_events(
+                events, ticker_history.membership_aliases(self._provider_rename_maps()), corrections)
+        # The free list names each member by its ticker on the day (see _sp500_community), so the
+        # rename map shipped with the package (FB -> META) applies too. Nothing is dated before
+        # the list starts (the Paramount correction would start in 1994).
+        renames = [*self._provider_rename_maps(), self._store._default_rename_map()]
+        out = ticker_history.translate_index_events(
+            events, ticker_history.membership_aliases(renames), corrections, ends_at_rename=True)
+        if not out.empty and not events.empty:
+            out["start_date"] = out["start_date"].clip(lower=events["start_date"].min())
+        return out
 
     def _provider_rename_maps(self) -> list[dict]:
         """Provider-derived rename entries from every source store (read-only)."""
@@ -8730,6 +8973,8 @@ class FlexData:
             df = df[df["symbol"] != ""]
             return df[["symbol", "vendor_code", "start_date", "end_date"]].reset_index(drop=True)
         prov = str(provider or self._INDEX_PROVIDER_EODHD).lower().strip()
+        if prov == self._INDEX_PROVIDER_COMMUNITY:
+            return self._community_index_events(index, refresh=refresh, cache=cache, offline=offline)
         if prov != self._INDEX_PROVIDER_EODHD:
             raise ValueError(f"Unsupported provider: {prov!r}")
 
@@ -8798,9 +9043,87 @@ class FlexData:
                 )
                 return cached
             raise
+        from photondata._index_end_dates import to_last_day_in
+        out = to_last_day_in(out)   # vendor end = first day out; stored and returned as the last member day
         if cache:
             self._write_index_cache(provider=prov, index=index, df=out)
         return out
+
+    def _community_index_events(self, index: str, *, refresh: bool, cache: bool,
+                                offline: bool) -> pd.DataFrame:
+        """The free S&P 500 list as stored events; downloaded once per pinned version."""
+        from photondata import _sp500_community as community
+        if str(index).strip().upper() != "GSPC.INDX":
+            raise ValueError(f"provider='community' has only the S&P 500 (GSPC.INDX), not {index!r}")
+        prov = self._INDEX_PROVIDER_COMMUNITY
+        if offline and (refresh or not cache):
+            raise ValueError(
+                "offline=True requires cache=True and refresh=False; refusing index membership network access"
+            )
+        if cache and not refresh:
+            cached, meta = self._read_index_cache(provider=prov, index=index)
+            if not cached.empty and (meta.get("commit") == community.COMMIT or offline):
+                if meta.get("commit") != community.COMMIT:
+                    log.warning("The stored free S&P 500 list is from commit %s, not %s; offline=True keeps it",
+                                meta.get("commit"), community.COMMIT)
+                return cached
+            if offline:
+                raise ValueError(
+                    "The free S&P 500 list is not stored yet (offline=True). Read it once with network "
+                    "access, for example fd.index_constituent_events('GSPC.INDX', provider='community')."
+                )
+        rows = community.download(self._index_cache_paths(provider=prov, index=index)[0].parent)
+        out = pd.DataFrame({
+            "symbol": rows["ticker"].map(self._normalize_membership_symbol),
+            "vendor_code": rows["ticker"],
+            "start_date": rows["start_date"],
+            "end_date": rows["end_date"],
+        })
+        out = self._normalize_index_event_dates(out, start_col="start_date", end_col="end_date")
+        unusable = out["symbol"] == ""
+        if unusable.any():
+            log.warning("Free S&P 500 list: no usable ticker in rows %s; they are left out",
+                        out.loc[unusable, "vendor_code"].tolist())
+        out = out[~unusable].reset_index(drop=True)
+        if cache:
+            self._write_index_cache(provider=prov, index=index, df=out,
+                                    extra={"source": community.url(community.FILE), "commit": community.COMMIT})
+        return out
+
+    def _report_unserved_members(self, df: pd.DataFrame, index: str, provider, start, end,
+                                 served, source: str) -> None:
+        """Name the members listed in [start, end] that have no bar on any member day.
+
+        They are not in the panel: no price file, a file that misses those days, or a ticker the
+        source files under another name. ``end`` is the read's effective end, so a member joining
+        after a timestamp end is not named.
+        """
+        listed = set(self.index_symbols(index, start=start, end=end, provider=provider))
+        unserved = sorted(listed - {str(s).upper() for s in served})
+        if not unserved:
+            return
+        df.attrs["universe_members_without_prices"] = unserved
+        log.warning(
+            "Universe %s: %d of %d listed members have no %s bars on their member days: %s%s "
+            "(all in df.attrs['universe_members_without_prices'])",
+            index, len(unserved), len(listed), source, ", ".join(unserved[:20]),
+            " ..." if len(unserved) > 20 else "")
+
+    def _sp500_shorthand_provider(self, universe_provider) -> str:
+        """``universe="sp500"`` reads EODHD, unless there is neither an EODHD key nor stored EODHD history."""
+        eodhd = self._INDEX_PROVIDER_EODHD
+        if universe_provider is not None or self._index_cache_paths(provider=eodhd, index="GSPC.INDX")[0].exists():
+            return eodhd
+        from photondata.connectors.eodhd import resolve_api_key
+        if resolve_api_key(self._connector_kwargs(eodhd)[1].get("api_key")):
+            return eodhd
+        from photondata._sp500_community import LAST_CHANGE
+        log.warning(
+            "universe='sp500': no EODHD key and no stored EODHD history, so the free community S&P 500 list "
+            "is used (approximate, last change %s). Free price sources lack most delisted stocks, so "
+            "results can look better than reality. Pass universe_provider='community' or 'eodhd' to choose.",
+            LAST_CHANGE)
+        return self._INDEX_PROVIDER_COMMUNITY
 
     def index_members(self, index: str, *, as_of, provider: Union[str, dict] = "eodhd", **kw) -> list[str]:
         d = pd.Timestamp(as_of).normalize()
@@ -8836,6 +9159,7 @@ class FlexData:
                 return sorted({x for x in syms.tolist() if x})
             if schema == "snapshot":
                 df["date"] = pd.to_datetime(df["date"]).dt.normalize()
+                df = df.sort_values("date")
                 if e is not None:
                     df = df[df["date"] <= e]
                 if s is not None and not df.empty:
@@ -9067,10 +9391,10 @@ class FlexData:
         from photondata._earnings import update_earnings
         return update_earnings(self, symbols, today=today, fetch=fetch)
 
-    def continue_sp500_membership(self, *, download=None):
+    def continue_sp500_membership(self, *, download=None, today=None):
         """Continue the stored GSPC.INDX events from State Street's SPY holdings; see photondata._index_continue."""
         from photondata._index_continue import continue_sp500
-        return continue_sp500(self, download=download)
+        return continue_sp500(self, download=download, today=today)
 
     def earnings(self, symbols=None, *, start=None, end=None):
         """Stored earnings dates, one row per announcement (local only)."""

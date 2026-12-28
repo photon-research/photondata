@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "photondata"
-version = "0.1.1"
+version = "0.1.2"
 description = "Local-first market data for backtests: stock, ETF, futures and crypto bars from Alpaca, Databento, Polygon, EODHD, Binance, IBKR and Yahoo in one Parquet store, with point-in-time universes"
 authors = [{ name = "Photon Research", email = "photonresearchhq@gmail.com" }]
 readme = "README.md"

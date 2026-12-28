@@ -26,6 +26,7 @@ def _write_bars(store, sym, dates, timeframe="1d"):
 
 
 def _universe_db(tmp_path, monkeypatch, dates, timeframe="1d"):
+    monkeypatch.setenv("EODHD_API_KEY", "test")   # universe="sp500" reads EODHD only with a key
     store = ParquetStore(tmp_path)
     _write_bars(store, "AAPL", dates, timeframe)
     db = FlexData(str(tmp_path), show_progress=False)

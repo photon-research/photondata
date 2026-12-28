@@ -238,6 +238,27 @@ class YahooConnector(BaseConnector):
         splits.index = splits.index.tz_localize(None).normalize()
         return splits.sort_index()
 
+    def adjustment_factor(self, symbol: str, since) -> pd.Series:
+        """Adjusted close / unadjusted close per session, dividends and splits, from ten days before ``since``."""
+        return self.reference_bars(symbol, since)["factor"]
+
+    def reference_bars(self, symbol: str, since) -> pd.DataFrame:
+        """``adjustment_factor`` and the unadjusted high and low per session, from ten days before ``since``."""
+        self._warn_once()
+        start = (pd.Timestamp(since) - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
+        bars = self._history(self._yf.Ticker(symbol.upper().replace(".", "-")), interval="1d", start=start,
+                             prepost=False)
+        if bars.empty:
+            raise ValueError(f"No Yahoo bars for {symbol}")
+        bars = bars[bars["Close"].gt(0) & bars["Adj Close"].gt(0)]
+        # Yahoo's Close is already split-adjusted, so the splits after a session belong to its factor too.
+        splits = bars["Stock Splits"].where(bars["Stock Splits"].gt(0), 1.0)
+        later = splits[::-1].cumprod()[::-1].shift(-1, fill_value=1.0)
+        out = pd.DataFrame({"factor": bars["Adj Close"] / bars["Close"] / later,
+                            "high": bars["High"] * later, "low": bars["Low"] * later})
+        out.index = out.index.tz_localize(None).normalize()
+        return out[~out.index.duplicated(keep="last")]
+
     def download_bars(self, symbol: str, timeframe: str, start: str, end: str,
                       adjusted: bool) -> pd.DataFrame:
         self._warn_once()

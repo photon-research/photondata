@@ -34,6 +34,9 @@ OVERRIDES_PATH = Path(__file__).with_name("data") / "ticker_overrides.json"
 OPEN_END = pd.Timestamp.max.normalize()
 # Day-over-day adjusted close ratio that no real member does inside one company.
 JUMP_RATIO = 10.0
+# How long before a rename a point-in-time list may end the old ticker (its dates and the
+# provider's rename day can differ by a day or two).
+PIT_RENAME_SLACK = pd.Timedelta(days=7)
 
 _TICKER = re.compile(r"^[A-Z]{1,6}([.\-][A-Z]{1,3})?$")
 _MERGER_TYPES = ("stock_mergers", "cash_mergers", "stock_and_cash_mergers")
@@ -213,13 +216,19 @@ def membership_aliases(rename_maps: list[dict]) -> dict:
 
 
 def translate_index_events(events: pd.DataFrame, aliases: dict,
-                           corrections: Optional[dict] = None) -> pd.DataFrame:
+                           corrections: Optional[dict] = None, *,
+                           ends_at_rename: bool = False) -> pd.DataFrame:
     """Relabel lagging old tickers to the current one, then apply corrections.
 
     A membership row for old ticker Y is relabelled to Y's current ticker only
     when the vendor still lists Y after the rename (the row starts on or before
     the rename day and ends after it). That is a vendor lag; a row that ended by
     the rename or started after it may belong to another company.
+
+    ``ends_at_rename`` is for a list that names each member by its ticker on the
+    day, where Y's row ends the day before the rename: a row that ends up to
+    ``PIT_RENAME_SLACK`` before the rename day is relabelled too. A row that
+    ended earlier is left alone, as above.
 
     ``corrections`` (``{symbol: [{"start", "end"}, ...]}``) replaces every
     interval of the listed symbols; an empty list removes the symbol. They
@@ -236,7 +245,9 @@ def translate_index_events(events: pd.DataFrame, aliases: dict,
         changed = False
         for row in rows:
             target = aliases.get(row["symbol"])
-            if target and row["start_date"] <= target[1] < row["end_date"]:
+            if target and row["start_date"] <= target[1] and (
+                    row["end_date"] > target[1]
+                    or (ends_at_rename and row["end_date"] >= target[1] - PIT_RENAME_SLACK)):
                 row["symbol"] = target[0]
                 touched.add(target[0])
                 changed = True
@@ -272,7 +283,8 @@ def _merge_overlaps(events: pd.DataFrame, symbols: set) -> pd.DataFrame:
     for _, group in events[events["symbol"].isin(symbols)].groupby("symbol", sort=False):
         current = None
         for row in group.sort_values("start_date").to_dict("records"):
-            if current is not None and row["start_date"] <= current["end_date"] + pd.Timedelta(days=1):
+            # start - 1 day, not end + 1 day: an open end is the last representable day (2262-04-11)
+            if current is not None and row["start_date"] - pd.Timedelta(days=1) <= current["end_date"]:
                 current["end_date"] = max(current["end_date"], row["end_date"])
                 continue
             if current is not None:

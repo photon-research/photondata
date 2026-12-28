@@ -294,14 +294,14 @@ def test_invalid_rename_map_does_not_fail_every_refresh(tmp_path, caplog):
     # One bad stored chain (seen on a live host) must not stop other symbols' adjusted refresh.
     import json
     db = FlexData(str(tmp_path), show_progress=False)
-    path = db._store._rename_map_path("alpaca")
+    path = db._store._rename_map_path("eodhd")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"WEKWQ": [
         {"ticker": "WE", "start": None, "end": "2023-11-15"},
         {"ticker": "WEWKQ", "start": "2023-11-16", "end": None},
     ]}))
-    assert db._rename_refresh_start("alpaca", "AAPL", connector=None) is None
-    assert db._rename_refresh_start("alpaca", "WEKWQ", connector=None) is None
+    assert db._rename_refresh_start("eodhd", "AAPL", connector=None) is None
+    assert db._rename_refresh_start("eodhd", "WEKWQ", connector=None) is None
     assert "invalid chain WEKWQ" in caplog.text
 
 
@@ -325,7 +325,7 @@ def test_explicit_live_end_requires_the_latest_completed_bar(tmp_path, monkeypat
 def test_bad_chain_elsewhere_keeps_a_valid_symbols_rename_guard(tmp_path):
     import json
     db = FlexData(str(tmp_path), show_progress=False)
-    path = db._store._rename_map_path("alpaca")
+    path = db._store._rename_map_path("eodhd")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({
         "WEKWQ": [{"ticker": "WE", "start": None, "end": "2023-11-15"},
@@ -333,8 +333,9 @@ def test_bad_chain_elsewhere_keeps_a_valid_symbols_rename_guard(tmp_path):
         "META": [{"ticker": "FB", "start": None, "end": "2022-06-08"},
                  {"ticker": "META", "start": "2022-06-09", "end": None}],
     }))
-    assert db._rename_refresh_start("alpaca", "META", connector=None) == "2022-06-09"
-    assert db._rename_refresh_start("alpaca", "WEKWQ", connector=None) is None
+    assert db._rename_refresh_start("eodhd", "META", connector=None) == "2022-06-09"
+    assert db._rename_refresh_start("eodhd", "WEKWQ", connector=None) is None
+    assert db._rename_refresh_start("alpaca", "META", connector=None) is None   # Alpaca joins renames itself
 
 
 def test_bad_chain_is_dropped_on_its_own_and_every_reader_keeps_the_valid_chains(tmp_path, caplog):

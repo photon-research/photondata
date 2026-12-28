@@ -87,6 +87,18 @@ def _parquet_columns(con, parquet_arg: str) -> set[str]:
     return set(df.columns)
 
 
+def _date_where(start, end, skip_dates=()) -> str:
+    """WHERE clause of a ranking read; ``skip_dates`` are the days left out of the ranking input."""
+    where = []
+    if start:
+        where.append(f"time >= '{start}'")
+    if end:
+        where.append(f"time <= '{end}'")
+    if len(skip_dates):
+        where.append(f"CAST(time AS DATE) NOT IN ({', '.join(f'{str(day)[:10]!r}' for day in skip_dates)})")
+    return f"WHERE {' AND '.join(where)}" if where else ""
+
+
 def parquet_columns(glob_path: str) -> set[str]:
     """Return parquet columns for a local glob path, or an empty set if unavailable."""
     parquet_arg = _parquet_sql_arg(glob_path)
@@ -133,13 +145,13 @@ def universe_top_n(glob_path: str, n: int, window: int = 63,
                    allowed_symbols: list[str] = None,
                    min_history_sessions: int = None,
                    min_valid_bars_pct: float = None,
-                   exclude_otc: bool = False) -> pd.DataFrame:
+                   exclude_otc: bool = False, skip_dates=()) -> pd.DataFrame:
     """Get top N symbols by rolling metric for each date."""
     df = _ranked(glob_path, window, method, min_price, start, end, ewm_alpha, by=by,
                  allowed_symbols=allowed_symbols,
                  min_history_sessions=min_history_sessions,
                  min_valid_bars_pct=min_valid_bars_pct,
-                 exclude_otc=exclude_otc)
+                 exclude_otc=exclude_otc, skip_dates=skip_dates)
     if df.empty:
         return pd.DataFrame(columns=_OHLCV_COLS)
     return df[df["rank"] <= n].drop(columns=[
@@ -156,14 +168,14 @@ def universe_quantile(glob_path: str, q_min: float, q_max: float,
                       allowed_symbols: list[str] = None,
                       min_history_sessions: int = None,
                       min_valid_bars_pct: float = None,
-                      exclude_otc: bool = False) -> pd.DataFrame:
+                      exclude_otc: bool = False, skip_dates=()) -> pd.DataFrame:
     if not (0 <= q_min <= q_max <= 1):
         raise ValueError("Quantiles must satisfy 0 <= q_min <= q_max <= 1")
     df = _ranked(glob_path, window, method, min_price, start, end, ewm_alpha, by=by,
                  allowed_symbols=allowed_symbols,
                  min_history_sessions=min_history_sessions,
                  min_valid_bars_pct=min_valid_bars_pct,
-                 exclude_otc=exclude_otc)
+                 exclude_otc=exclude_otc, skip_dates=skip_dates)
     if df.empty:
         return pd.DataFrame(columns=_OHLCV_COLS)
     rank_lo = (df["total_stocks"] * q_min).round().astype(int) + 1
@@ -183,12 +195,12 @@ def universe_rank_range(glob_path: str, rank_min: int, rank_max: int,
                         allowed_symbols: list[str] = None,
                         min_history_sessions: int = None,
                         min_valid_bars_pct: float = None,
-                        exclude_otc: bool = False) -> pd.DataFrame:
+                        exclude_otc: bool = False, skip_dates=()) -> pd.DataFrame:
     df = _ranked(glob_path, window, method, min_price, start, end, ewm_alpha, by=by,
                  allowed_symbols=allowed_symbols,
                  min_history_sessions=min_history_sessions,
                  min_valid_bars_pct=min_valid_bars_pct,
-                 exclude_otc=exclude_otc)
+                 exclude_otc=exclude_otc, skip_dates=skip_dates)
     if df.empty:
         return pd.DataFrame(columns=_OHLCV_COLS)
     df = df[(df["rank"] >= rank_min) & (df["rank"] <= rank_max)]
@@ -205,7 +217,7 @@ def _ranked(glob_path: str, window: int, method: str,
             allowed_symbols: list[str] = None,
             min_history_sessions: int = None,
             min_valid_bars_pct: float = None,
-            exclude_otc: bool = False,
+            exclude_otc: bool = False, skip_dates=(),
             include_diagnostics_columns: bool = False) -> pd.DataFrame:
     """Core ranking query: compute rolling metric → rank per date via DuckDB."""
     parquet_arg = _parquet_sql_arg(glob_path)
@@ -274,12 +286,7 @@ def _ranked(glob_path: str, window: int, method: str,
         allowed_join_input_raw = "JOIN allowed_symbols a ON upper(input_raw.symbol) = a.symbol" if allowed_requested else ""
         allowed_join_raw = "JOIN allowed_symbols a ON upper(raw.symbol) = a.symbol" if allowed_requested else ""
         metadata_allowed_sql = "SELECT COUNT(*) FROM allowed_symbols" if allowed_requested else "SELECT NULL::BIGINT"
-        where_clauses = []
-        if start:
-            where_clauses.append(f"time >= '{start}'")
-        if end:
-            where_clauses.append(f"time <= '{end}'")
-        date_where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        date_where_sql = _date_where(start, end, skip_dates)
         metric_expr = "close * volume" if by == "nominal" else "volume"
 
         if not eligibility_mode:
@@ -465,7 +472,7 @@ def _ranked_diagnostic_counts(glob_path: str, *, window: int, method: str,
                               min_periods: int = 1, allowed_symbols: list[str] = None,
                               min_history_sessions: int = None,
                               min_valid_bars_pct: float = None,
-                              exclude_otc: bool = False) -> pd.DataFrame:
+                              exclude_otc: bool = False, skip_dates=()) -> pd.DataFrame:
     """Return date-level diagnostics, including dates with zero ranked rows."""
     # Keep this helper's eligibility semantics aligned with _ranked(); it is
     # intentionally separate so diagnostics can preserve zero-ranked dates.
@@ -531,12 +538,7 @@ def _ranked_diagnostic_counts(glob_path: str, *, window: int, method: str,
         allowed_join_input_raw = "JOIN allowed_symbols a ON upper(input_raw.symbol) = a.symbol" if allowed_requested else ""
         allowed_join_raw = "JOIN allowed_symbols a ON upper(raw.symbol) = a.symbol" if allowed_requested else ""
         metadata_allowed_sql = "SELECT COUNT(*) FROM allowed_symbols" if allowed_requested else "SELECT NULL::BIGINT"
-        where_clauses = []
-        if start:
-            where_clauses.append(f"time >= '{start}'")
-        if end:
-            where_clauses.append(f"time <= '{end}'")
-        date_where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        date_where_sql = _date_where(start, end, skip_dates)
         metric_expr = "close * volume" if by == "nominal" else "volume"
 
         if not eligibility_mode:
@@ -715,7 +717,7 @@ def ranked_pairs(glob_path: str, *, top: int, window: int = 63,
                  allowed_symbols: list[str] = None,
                  min_history_sessions: int = None,
                  min_valid_bars_pct: float = None,
-                 exclude_otc: bool = False) -> pd.DataFrame:
+                 exclude_otc: bool = False, skip_dates=()) -> pd.DataFrame:
     """Return only (time, symbol) membership for a dynamic ranked universe."""
     if top < 1:
         raise ValueError("top must be >= 1")
@@ -733,6 +735,7 @@ def ranked_pairs(glob_path: str, *, top: int, window: int = 63,
         min_history_sessions=min_history_sessions,
         min_valid_bars_pct=min_valid_bars_pct,
         exclude_otc=exclude_otc,
+        skip_dates=skip_dates,
     )
     if df.empty:
         return pd.DataFrame(columns=["time", "symbol"])
@@ -749,7 +752,7 @@ def ranked_membership(glob_path: str, *, top: int, window: int = 63,
                       allowed_symbols: list[str] = None,
                       min_history_sessions: int = None,
                       min_valid_bars_pct: float = None,
-                      exclude_otc: bool = False) -> pd.DataFrame:
+                      exclude_otc: bool = False, skip_dates=()) -> pd.DataFrame:
     """Return selected ranked members with opt-in explain columns."""
     if top < 1:
         raise ValueError("top must be >= 1")
@@ -767,6 +770,7 @@ def ranked_membership(glob_path: str, *, top: int, window: int = 63,
         min_history_sessions=min_history_sessions,
         min_valid_bars_pct=min_valid_bars_pct,
         exclude_otc=exclude_otc,
+        skip_dates=skip_dates,
     )
     cols = [
         "time",
@@ -797,7 +801,7 @@ def ranked_diagnostics(glob_path: str, *, top: int, window: int = 63,
                        allowed_symbols: list[str] = None,
                        min_history_sessions: int = None,
                        min_valid_bars_pct: float = None,
-                       exclude_otc: bool = False) -> pd.DataFrame:
+                       exclude_otc: bool = False, skip_dates=()) -> pd.DataFrame:
     """Return per-decision-date ranked universe diagnostics."""
     cols = [
         "time",
@@ -829,6 +833,7 @@ def ranked_diagnostics(glob_path: str, *, top: int, window: int = 63,
         min_history_sessions=min_history_sessions,
         min_valid_bars_pct=min_valid_bars_pct,
         exclude_otc=exclude_otc,
+        skip_dates=skip_dates,
     )
     df = _ranked(
         glob_path,
@@ -844,6 +849,7 @@ def ranked_diagnostics(glob_path: str, *, top: int, window: int = 63,
         min_history_sessions=min_history_sessions,
         min_valid_bars_pct=min_valid_bars_pct,
         exclude_otc=exclude_otc,
+        skip_dates=skip_dates,
         include_diagnostics_columns=True,
     )
     if counts.empty:
@@ -874,31 +880,26 @@ def ranked_diagnostics(glob_path: str, *, top: int, window: int = 63,
     return grouped.sort_values("time").reset_index(drop=True)
 
 
-def ranking_input_dates(glob_path: str, *, start: str = None, end: str = None) -> pd.DatetimeIndex:
-    """Return distinct ranking-input session dates from local parquet coverage."""
+def ranking_input_counts(glob_path: str, *, start: str = None, end: str = None,
+                         allowed_symbols: list[str] = None) -> pd.Series:
+    """Names with a bar on each stored date (0 on a date that has only names outside ``allowed_symbols``)."""
     parquet_arg = _parquet_sql_arg(glob_path)
     if parquet_arg is None:
-        return pd.DatetimeIndex([])
-    where = []
-    if start:
-        where.append(f"time >= '{start}'")
-    if end:
-        where.append(f"time <= '{end}'")
-    where_sql = f"WHERE {' AND '.join(where)}" if where else ""
-    query = f"""
-    SELECT DISTINCT time
-    FROM read_parquet({parquet_arg})
-    {where_sql}
-    ORDER BY time
-    """
+        return pd.Series(dtype=int, index=pd.DatetimeIndex([]))
     con = _ephemeral_conn()
     try:
-        df = con.execute(query).df()
+        allowed = _register_allowed_symbols(con, allowed_symbols)
+        df = con.execute(f"""
+        SELECT time, {"COUNT(a.symbol)" if allowed else "COUNT(*)"} AS names
+        FROM read_parquet({parquet_arg}) d
+        {"LEFT JOIN allowed_symbols a ON upper(d.symbol) = a.symbol" if allowed else ""}
+        {_date_where(start, end)}
+        GROUP BY time
+        ORDER BY time
+        """).df()
     finally:
         con.close()
-    if df.empty:
-        return pd.DatetimeIndex([])
-    return pd.DatetimeIndex(pd.to_datetime(df["time"])).normalize().unique().sort_values()
+    return df.set_index("time")["names"]
 
 
 def fetch_symbols_data(glob_path: str, symbols: list[str],
@@ -935,7 +936,7 @@ def top_symbols_by_volume(glob_path: str, top: int = 1000, window: int = 63,
                           allowed_symbols: list[str] = None,
                           min_history_sessions: int = None,
                           min_valid_bars_pct: float = None,
-                          exclude_otc: bool = False) -> pd.DataFrame:
+                          exclude_otc: bool = False, skip_dates=()) -> pd.DataFrame:
     """Top symbols by rolling mean volume on one anchor date.
 
     History/valid-bar filters use stored-row windows; invalid bars null the
@@ -988,14 +989,7 @@ def top_symbols_by_volume(glob_path: str, top: int = 1000, window: int = 63,
         history_clause = ""
         if history_clauses:
             history_clause = "AND " + " AND ".join(history_clauses)
-        where = []
-        if start:
-            where.append(f"d.time >= '{start}'")
-        if end:
-            where.append(f"d.time <= '{end}'")
-        if as_of:
-            where.append(f"d.time <= '{as_of}'")
-        where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+        where_sql = _date_where(start, min(filter(None, (end, as_of)), default=None), skip_dates)
         if as_of:
             anchor_sql = (
                 "SELECT MAX(time) AS as_of FROM rolling_values "

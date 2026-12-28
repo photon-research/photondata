@@ -474,7 +474,8 @@ def update_dataset(root, name: str, symbols=None, start=None, end=None, deliveri
     log.info("dataset %s: %d ok, %d failed, %d files written, %d missing chunks",
              name, result["success"], result["failed"], result["written"], result["missing_chunks"])
     if row.name == "funding" and end is None:
-        result["tail"] = _update_funding_tail(root, row, syms, deliveries, named=symbols is not None)
+        result["tail"] = _update_funding_tail(root, row, syms, deliveries, named=symbols is not None,
+                                              failed=result["failed_symbols"])
     return result
 
 
@@ -560,11 +561,13 @@ def _trading_from_specs(root) -> list[str]:
 DELIVERED_ASK_DAYS = 31   # a contract delivered this lately is still asked, up to its delivery
 
 
-def _update_funding_tail(root, row: Dataset, symbols, deliveries: Optional[dict], named: bool = True) -> dict:
+def _update_funding_tail(root, row: Dataset, symbols, deliveries: Optional[dict], named: bool = True,
+                         failed=()) -> dict:
     """Add each contract's settlements after its stored end, capped at a delivery. Vision resumes the day after
     the stored end, so a contract delivered within DELIVERED_ASK_DAYS is still asked up to its delivery (else its
     last settlements would be lost); one delivered before that is not asked. With no symbols named, the contracts
-    the stored specs show TRADING are asked too."""
+    the stored specs show TRADING are asked too. A contract without stored rows whose files ``failed`` in this run
+    is left to the next one: its stored end would come from the tail, and the history before it never be asked."""
     now = _now()
     delivered = {sym: pd.Timestamp(t) for sym, t in (deliveries or {}).items() if pd.Timestamp(t) <= now}
     done = {sym for sym, t in delivered.items() if t < now - pd.Timedelta(days=DELIVERED_ASK_DAYS)}
@@ -583,6 +586,8 @@ def _update_funding_tail(root, row: Dataset, symbols, deliveries: Optional[dict]
         with _file_lock(source_dir, path):
             stored = _normalize(pd.read_parquet(path), row) if path.exists() else None
             has_rows = stored is not None and not stored.empty
+            if not has_rows and sym in failed:
+                continue
             end = stored["time"].max() if has_rows else None
             start_ms = (int(stored["time_raw"].max().value // 10**6) + 1 if has_rows
                         else int(first_of_last_month.value // 10**6))

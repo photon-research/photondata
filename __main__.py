@@ -198,7 +198,13 @@ def main(argv=None):
     ref.add_argument("--workers", type=int, default=8)
     ref.add_argument("--force", action="store_true",
                      help="Force refresh even if already done today")
+    ref.add_argument("--second-source", choices=("yahoo", "none"), default=None,
+                     help="Remembered per store: write a changed history only when Yahoo confirms its ex-date steps")
     ref.add_argument("-v", "--verbose", action="store_true")
+    chk = sub.add_parser("check-adjusted", help="Read-only: compare stored ex-date steps with Yahoo, one line")
+    chk.add_argument("symbols", nargs="+")
+    chk.add_argument("--source", default="alpaca")
+    chk.add_argument("--sessions", type=int, default=10)
     syn = sub.add_parser(
         "sync",
         help="Bring the kept datasets up to date and record one cutoff each",
@@ -281,6 +287,18 @@ def main(argv=None):
     sp5 = sub.add_parser("sp500-membership",
                          help="Continue the stored S&P 500 events from State Street's daily SPY holdings")
     sp5.add_argument("--path", default=None, help="FlexData root (default: FLEXDATA_PATH or ~/data/flexdata)")
+    ends = sub.add_parser("index-end-dates",
+                          help="One-time: store EODHD index end dates as the last member day (skips converted files)")
+    ends.add_argument("--path", required=True, help="FlexData root whose indices/eodhd files are converted")
+    rep = sub.add_parser("repair-adjusted",
+                         help="Correct known wrong and impossible (<= 0) factor steps in stored daily adjusted bars")
+    rep.add_argument("--path", required=True, help="FlexData root whose <source>/bars/1d/adjusted files are checked")
+    rep.add_argument("--source", default="alpaca")
+    ren = sub.add_parser("copy-renames",
+                         help="Copy <from>/<source>/symbol_renames.json into <to> (refuses a broken or much smaller map)")
+    ren.add_argument("--from", dest="src", required=True, help="Root whose rename map is current")
+    ren.add_argument("--to", dest="dst", required=True, help="Root that reads the map")
+    ren.add_argument("--source", default="alpaca")
     archive = sub.add_parser("archive", help="Archive, restore, and safely evict local data")
     archive_sub = archive.add_subparsers(dest="archive_command")
     archive_list = archive_sub.add_parser("list", help="List built-in archive datasets")
@@ -336,6 +354,18 @@ def main(argv=None):
         out = fd.open(root).continue_sp500_membership()
         print("sp500-membership:", out)
         return int(bool(out.get("unresolved")))
+    if args.command == "index-end-dates":
+        from photondata._index_end_dates import convert_store
+        print("index-end-dates:", convert_store(args.path))
+        return 0
+    if args.command == "repair-adjusted":
+        from photondata._adjusted_repair import repair_store
+        print("repair-adjusted:", repair_store(args.path, source=args.source))
+        return 0
+    if args.command == "copy-renames":
+        from photondata._rename_copy import copy_rename_map
+        print("copy-renames:", copy_rename_map(args.src, args.dst, source=args.source))
+        return 0
     if args.command == "sync-crypto-market-cap":
         from photondata.connectors.coinmarketcap import sync_crypto_market_cap
 
@@ -361,7 +391,8 @@ def main(argv=None):
             logging.basicConfig(level=logging.INFO)
         import photondata as fd
         result = fd.refresh_adjusted(
-            sources=args.sources, max_workers=args.workers, force=args.force)
+            sources=args.sources, max_workers=args.workers, force=args.force,
+            second_source=args.second_source)
         for src, info in result.items():
             status = info.get("status", "?")
             refreshed = info.get("refreshed", 0)
@@ -371,6 +402,11 @@ def main(argv=None):
                   f"checked={checked}  failed={failed}")
         return int(any(info.get("failed", 0) or info.get("status") in {"error", "incomplete"}
                        for info in result.values()))
+    elif args.command == "check-adjusted":
+        logging.basicConfig(level=logging.INFO)
+        import photondata as fd
+        result = fd.check_adjusted(args.symbols, source=args.source, sessions=args.sessions)
+        return int(bool(result["wrong"] or result["outside"] or result["unchecked"]))
     elif args.command == "sync":
         logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO)
         from photondata import sync as fdsync

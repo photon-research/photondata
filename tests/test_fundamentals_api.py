@@ -455,6 +455,23 @@ def test_fundamentals_panel_end_to_end(tmp_path):
     assert recent["debt_to_equity"].notna().all()
 
 
+def test_prices_come_from_the_store_that_has_them(tmp_path, caplog):
+    store = ParquetStore(tmp_path)
+    fields = ["close_raw"]
+    _write_daily(store, "AAPL", n=10, close=100.0, source="alpaca")
+    db = FlexData(str(tmp_path), show_progress=False)
+    assert db.fundamentals(["AAPL"], fields=fields, sync=False)["close_raw"].tolist() == [100.0] * 10
+    _write_daily(store, "AAPL", n=20, close=200.0, source="polygon")          # the longer history is still first
+    assert db.fundamentals(["AAPL"], fields=fields, sync=False)["close_raw"].tolist() == [200.0] * 20
+    _write_daily(store, "BABA", n=10, close=50.0, source="alpaca")            # Polygon holds one of two: not lost
+    both = db.fundamentals(["AAPL", "BABA"], fields=fields, sync=False)["close_raw"]
+    assert both.groupby("symbol").first().to_dict() == {"AAPL": 100.0, "BABA": 50.0}
+    with caplog.at_level("WARNING"):
+        none = db.fundamentals(["NONE"], fields=fields, sync=False)           # was "Length mismatch"
+    assert none.empty and list(none.columns) == fields and none.index.names == ["time", "symbol"]
+    assert "no alpaca daily prices for NONE" in caplog.text
+
+
 # ── fd.get join ────────────────────────────────────────────────────────
 
 def test_get_join_appends_columns_and_preserves_bars(tmp_path):
@@ -476,6 +493,7 @@ def test_get_join_appends_columns_and_preserves_bars(tmp_path):
 
 
 def test_get_join_membership_column_intact(tmp_path, monkeypatch):
+    monkeypatch.setenv("EODHD_API_KEY", "test")   # universe="sp500" reads EODHD only with a key
     store = ParquetStore(tmp_path)
     dates = _write_daily(store, "AAPL", start="2024-06-03", n=400)
     db = FlexData(str(tmp_path), show_progress=False)
@@ -535,6 +553,35 @@ def test_get_join_collision_produces_fund_suffix(tmp_path, caplog):
     assert (joined["revenue"] == 123.0).all()
     assert "revenue_fund" in joined.columns     # fundamental gets the suffix
     assert any("collides" in r.message for r in caplog.records)
+
+
+def test_market_cap_is_the_same_over_ibkr_and_as_traded_prices(tmp_path):
+    # IBKR's raw bars are split-adjusted as of their download: 10 all along where the stock traded at 40 before a 4:1.
+    store = ParquetStore(tmp_path)
+    split = pd.Timestamp("2026-06-10")
+    dates = pd.bdate_range("2026-06-08", "2026-06-12")
+    for source, before in (("polygon", 40.0), ("ibkr", 10.0)):
+        px = np.where(dates < split, before, 10.0)
+        df = pd.DataFrame({"time": dates, "symbol": "X", "open": px, "high": px, "low": px, "close": px,
+                           "volume": 1.0})
+        for adjusted in (True, False):
+            store.write_symbol(source, "X", df, "1d", adjusted)
+            store.set_symbol_state(source, "X", "1d", adjusted, str(dates[0]), str(dates[-1]))
+    fund = FundamentalsStore(tmp_path)
+    fund.upsert_statements("X", pd.DataFrame([{
+        "freq": "q", "period_end": pd.Timestamp("2026-03-31"), "field": "shares_outstanding", "value": 4000.0,
+        "currency": "USD", "filing_date_vendor": pd.Timestamp("2026-05-01"), "report_date_vendor": pd.NaT,
+        "available_date": pd.Timestamp("2026-05-01"), "available_basis": "vendor_filing"}]), first_seen="2026-07-25")
+    fund.write_splits("X", pd.DataFrame({"date": [split], "ratio": [4.0]}))
+    db = FlexData(str(tmp_path), show_progress=False)
+    fields = ["close_raw", "market_cap"]
+    span = dict(start="2026-06-08", end="2026-06-12", sync=False)
+    for source in ("polygon", "ibkr"):
+        alone = db.fundamentals(["X"], fields=fields, bar_source=source, **span)
+        joined = db.get(["X"], source=source, realtime=False, fundamentals=fields, **span)
+        for panel in (alone, joined):
+            assert panel["close_raw"].tolist() == [40.0, 40.0, 10.0, 10.0, 10.0]
+            assert panel["market_cap"].tolist() == [40_000.0] * 5
 
 
 # ── profile + current-only refusal ─────────────────────────────────────

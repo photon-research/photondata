@@ -84,6 +84,8 @@ fd.update_fundamentals(symbols=["AAPL", "MSFT"], max_age_days=30)
 panel = fd.fundamentals(symbols=["AAPL", "MSFT"], start="2015",
                         fields=["pe_ttm", "roe_ttm", "revenue_ttm"])
 # -> index (Date, symbol); columns pe_ttm, roe_ttm, revenue_ttm
+# Trading days and raw prices: Polygon or the source fd.get uses (Alpaca), whichever
+# holds more of the symbols; bar_source= names one.
 
 # Join onto a bar/universe panel (the headline path).
 df = fd.get(universe="sp500", start="2010", membership="column",
@@ -152,7 +154,7 @@ cannot enter.
 
 | name | inputs | positive_denominator | needs_currency_match | notes |
 |------|--------|:---:|:---:|-------|
-| `market_cap` | `close_raw`, `shares_outstanding` |  | yes | Engine-computed: `close_raw(D) x shares_outstanding(MRQ) x split_factor`, `split_factor = 1 / prod(split ratios in (D, first_seen])` (de-adjusts snapshot-basis vendor shares back to D). |
+| `market_cap` | `close_raw`, `shares_outstanding` |  | yes | Engine-computed: `close_raw(D) x shares_outstanding(MRQ) x split_factor`, `split_factor` takes the vendor's share count from the split basis of `first_seen` to that of D (section 5). |
 | `ev` | `market_cap`, `short_term_debt`, `long_term_debt`, `cash_and_short_term_investments`, `net_debt` |  | yes | A missing debt leg counts as 0 only when the other leg is known; both null means unknown debt. Missing cash counts as 0. Falls back to `market_cap + net_debt` only when both debt legs and cash are null. |
 | `pe_ttm` | `market_cap`, `net_income_ttm` | yes | yes |  |
 | `earnings_yield_ttm` | `net_income_ttm`, `market_cap` | yes | yes |  |
@@ -230,14 +232,21 @@ Other accepted limits:
   conversion.
 - **Split-corrected `market_cap`.** `close_raw(D) x shares_outstanding(MRQ) x
   split_factor`. EODHD's vendor shares are snapshot-basis split-adjusted (to the
-  version's `first_seen`), so `split_factor = 1 / prod(split ratios in
-  (D, first_seen])` de-adjusts them back to date D's basis (splits between D and
-  the observation are undone; a version observed before a later split keeps
-  factor 1). This closes the classic raw-price × stale-share-count error.
-  Residual limit:
-  it depends on EODHD's splits series being complete and correctly dated;
+  version's `first_seen`), so splits in `(D, first_seen]` are undone, and splits
+  in `(first_seen, D]` are applied until a newer count is known. Spin-offs that
+  EODHD lists as splits (T 2022-04-11, 1.324) are left out of both steps, told
+  by the form of their ratio: one with a whole percent (1.25) still counts as a
+  split; a 9:8 or 10:9 split or a small bank's 1.354 (LSBK) does not, and its
+  market cap is off by that ratio.
+  Residual limits: it depends on EODHD's splits series being complete and
+  correctly dated (nothing after the last fetch is known), and for a few names
+  EODHD has rescaled the old counts for a spin-off itself, so market cap before
+  it is then too large;
   per-share fields (`*_per_share*`) use the same **date-D share basis**. The
   directly requested `shares_outstanding` field retains its vendor snapshot basis.
+  IBKR's raw prices are already split-adjusted as of their download, so the same
+  split list first puts them back to as-traded prices (`close_raw` too). A download on
+  the evening before a split can count that split a day early.
 - **`eps_actual` is vendor-reported** (typically non-GAAP). It is confined to
   the `eps_*` / `pe_ttm` family, where "as-reported EPS" is the industry norm.
 - **Ticker reuse.** Fundamentals are stored per current-entity ticker (what

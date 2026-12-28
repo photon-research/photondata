@@ -212,7 +212,10 @@ class AlpacaConnector(BaseConnector):
                 request_kwargs["feed"] = feed
             request = StockBarsRequest(**request_kwargs)
             barset = self._get_data_client().get_stock_bars(request)
-            return self._barset_to_df(barset, symbol=symbol, timeframe=timeframe)
+            df = self._barset_to_df(barset, symbol=symbol, timeframe=timeframe)
+            if adjusted:
+                df = self._without_wrong_steps(df, symbol, timeframe, start, end, asof=asof)
+            return df
         except Exception as e:
             log.warning("Alpaca download failed for %s (%s): %s", symbol, timeframe, e)
             empty = pd.DataFrame()
@@ -269,13 +272,23 @@ class AlpacaConnector(BaseConnector):
         for i in range(0, len(symbols), batch_size):
             chunk = symbols[i:i + batch_size]
             try:
-                req = StockBarsRequest(symbol_or_symbols=chunk, **base_kwargs)
-                barset = self._get_data_client().get_stock_bars(req)
-                self._collect_barset(barset, chunk, timeframe, frames)
+                barset, refused = self._ask_without_refused(chunk, lambda names: (
+                    self._get_data_client().get_stock_bars(
+                        StockBarsRequest(symbol_or_symbols=names, **base_kwargs))))
+                failed_symbols.update({s.upper(): reason for s, reason in refused.items()})
+                chunk = [s for s in chunk if s not in refused]
+                if chunk:
+                    self._collect_barset(barset, chunk, timeframe, frames)
             except Exception as e:
                 log.warning("Alpaca multi-bar batch %d failed (%s…): %s", i // batch_size, chunk[0], e)
                 reason = f"{type(e).__name__}: {e}"
                 failed_symbols.update({str(sym).upper(): reason for sym in chunk})
+        if adjusted:
+            frames = [self._without_wrong_steps(f, f["symbol"].iloc[0], timeframe, start, end)
+                      for f in frames]
+            for f in frames:
+                failed_symbols.update(f.attrs.get("_flexdata_failed_symbols") or {})
+            frames = [f for f in frames if not f.empty]
         if not frames:
             result = pd.DataFrame()
         else:
@@ -283,6 +296,50 @@ class AlpacaConnector(BaseConnector):
         if failed_symbols:
             result.attrs["_flexdata_failed_symbols"] = failed_symbols
         return result
+
+    @staticmethod
+    def _ask_without_refused(symbols, ask):
+        """``(ask(names), {refused name: reason})``: one ticker Alpaca does not know (an index such as VIX3M) fails
+        the whole request with "invalid symbol: X", so ask again without it, for at most 20 such names."""
+        names, refused = [str(s) for s in symbols], {}
+        while names:
+            try:
+                answer = ask(names)
+                break
+            except Exception as e:
+                bad = (str(e).partition("invalid symbol: ")[2].split('"')[0].split("}")[0]
+                       .strip().strip("\\n").upper())
+                kept = [s for s in names if s.upper() != bad]
+                if len(kept) == len(names) or len(refused) == 20:
+                    raise
+                refused.update({s: f"{type(e).__name__}: {e}" for s in names if s not in kept})
+                names = kept
+        else:
+            answer = None
+        if refused:
+            log.warning("Alpaca refused %s; asked again without them", ", ".join(refused))
+        return answer, refused
+
+    def _without_wrong_steps(self, df, symbol, timeframe, start, end, *, asof=None):
+        """Adjusted bars with the reviewed corrections (see photondata._adjusted_repair). Bars with a price <= 0
+        carry an impossible corporate-action factor: fetch the raw bars and drop that step. If raw is not
+        available the bars are returned as they are, and the store check names them."""
+        from photondata._adjusted_repair import brief, correct_known_steps, drop_impossible_steps, has_nonpositive
+        df = correct_known_steps(df, symbol, timeframe)
+        if df.empty or not has_nonpositive(df):
+            return df
+        raw = self.download_bars(symbol, timeframe, start, end, False, asof=asof)
+        fixed, dropped = drop_impossible_steps(df, raw)
+        if has_nonpositive(fixed):
+            reason = (f"adjusted prices <= 0 that could not be repaired (raw bars: {len(raw)}); "
+                      "the stored file is kept")
+            log.warning("Alpaca adjusted %s (%s): %s", symbol, timeframe, reason)
+            empty = pd.DataFrame()
+            empty.attrs["_flexdata_failed_symbols"] = {str(symbol).upper(): reason}
+            return empty
+        log.warning("Alpaca adjusted %s (%s) had prices <= 0: dropped impossible factor step(s) at %s",
+                    symbol, timeframe, brief(dropped))
+        return fixed
 
     def _collect_barset(self, barset, chunk, timeframe, frames):
         """Extract per-symbol DataFrames from a barset and append to frames list."""
@@ -353,48 +410,22 @@ class AlpacaConnector(BaseConnector):
         now_et = pd.Timestamp.now("US/Eastern")
         if not is_us_equity_trading_day(now_et):
             return pd.DataFrame()
-        # One invalid symbol (e.g. an index ticker like VIX3M) 400s the WHOLE
-        # batch and blanked every valid symbol's forming bar (2026-08-14: 144
-        # extras incl. the inverse-ETF hedge sleeves → live close blocked).
-        # Parse "invalid symbol: X" and retry without the offender, bounded.
-        pending = [str(s) for s in symbols]
-        dropped: list[str] = []
-        snapshots = None
-        last_detail = None
         from alpaca.data.requests import StockSnapshotRequest
-        for _ in range(20):
-            if not pending:
-                break
-            try:
-                request_kwargs = {"symbol_or_symbols": pending}
-                feed = self._feed_enum()
-                if feed is not None:
-                    request_kwargs["feed"] = feed
-                request = StockSnapshotRequest(**request_kwargs)
-                snapshots = self._get_data_client().get_stock_snapshot(request)
-                break
-            except Exception as e:
-                detail = f"{type(e).__name__}: {e}"
-                last_detail = detail
-                marker = "invalid symbol: "
-                text = str(e)
-                if marker in text:
-                    bad = text.split(marker, 1)[1].split('"')[0].split("}")[0].strip().strip("\\n").upper()
-                    matches = [s for s in pending if s.upper() == bad]
-                    if matches:
-                        dropped.extend(matches)
-                        pending = [s for s in pending if s.upper() != bad]
-                        continue
-                log.warning("Alpaca snapshot failed: %s", detail)
-                empty = pd.DataFrame()
-                empty.attrs["_flexdata_snapshot_error"] = detail
-                return empty
-        if dropped:
-            log.warning("Alpaca snapshot dropped invalid symbols and retried: %s", dropped)
+        try:
+            feed = self._feed_enum()
+            feed_kwargs = {"feed": feed} if feed is not None else {}
+            snapshots, refused = self._ask_without_refused(symbols, lambda names: (
+                self._get_data_client().get_stock_snapshot(
+                    StockSnapshotRequest(symbol_or_symbols=names, **feed_kwargs))))
+        except Exception as e:
+            detail = f"{type(e).__name__}: {e}"
+            log.warning("Alpaca snapshot failed: %s", detail)
+            empty = pd.DataFrame()
+            empty.attrs["_flexdata_snapshot_error"] = detail
+            return empty
         if snapshots is None:
             empty = pd.DataFrame()
-            if last_detail:
-                empty.attrs["_flexdata_snapshot_error"] = last_detail
+            empty.attrs["_flexdata_snapshot_error"] = "; ".join(refused.values())
             return empty
         from photondata.sessions import _get_xnys_calendar
 

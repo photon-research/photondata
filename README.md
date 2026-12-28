@@ -39,7 +39,8 @@ Formerly `flexdata`. Existing `FLEXDATA_*` settings still work.
 | --- | --- | --- |
 | Alpaca | US stocks and ETFs, daily and intraday | `ALPACA_API_KEY` and `ALPACA_SECRET_KEY` |
 | Polygon | US stocks and indices, daily and intraday | `POLYGON_API_KEY` |
-| EODHD | US and selected international stocks, fundamentals, index membership | `EODHD_API_KEY` |
+| EODHD | US and selected international stocks (delisted ones included), fundamentals, S&P 500 membership history | `EODHD_API_KEY` |
+| Community S&P 500 list ([fja05680/sp500](https://github.com/fja05680/sp500), MIT) | Approximate S&P 500 membership since 1996, community-maintained. Free price sources such as Yahoo lack most delisted stocks, so backtests on it can still look better than reality; EODHD is the paid route with membership and delisted prices. [Details](docs/reference.md#free-sp-500-list-no-key) | Public download, no key |
 | Databento | Continuous futures and US equity bars | `DATABENTO_API_KEY` |
 | Binance Vision | Historical spot and USDT-M perpetual futures bars | Public downloads, no key |
 | CCXT | Recent crypto bars and funding rates | Depends on the exchange |

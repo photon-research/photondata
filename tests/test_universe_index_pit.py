@@ -50,24 +50,28 @@ def test_index_membership_eodhd_events_and_get_universe_union_flag(tmp_path, mon
     )
     assert isinstance(df.index, pd.MultiIndex)
     assert "is_in_universe" in df.columns
-    # AAPL member for first 3 dates, MSFT for dates[1]..dates[4]
+    # The vendor EndDate is the first day out: AAPL is a member on dates[0..1], MSFT on dates[1..3]
     aapl = df.xs("AAPL", level="symbol")
     msft = df.xs("MSFT", level="symbol")
     assert bool(aapl.loc[dates[0], "is_in_universe"]) is True
+    assert bool(aapl.loc[dates[1], "is_in_universe"]) is True
+    assert bool(aapl.loc[dates[2], "is_in_universe"]) is False
     assert bool(aapl.loc[dates[3], "is_in_universe"]) is False
+    assert bool(msft.loc[dates[4], "is_in_universe"]) is False
     assert bool(msft.loc[dates[0], "is_in_universe"]) is False
     assert bool(msft.loc[dates[2], "is_in_universe"]) is True
 
 
 def test_get_universe_members_only_filters(tmp_path, monkeypatch):
+    monkeypatch.setenv("EODHD_API_KEY", "test")   # universe="sp500" reads EODHD only with a key
     store = ParquetStore(tmp_path)
     dates = _write_daily(store, "AAPL", start="2010-01-01", n=6)
     _ = _write_daily(store, "MSFT", start="2010-01-01", n=6)
     db = FlexData(str(tmp_path), show_progress=False)
     c = db._get_connector("eodhd")
     monkeypatch.setattr(c, "get_constituents_history", lambda **_: [
-        {"Code": "AAPL", "StartDate": str(dates[0].date()), "EndDate": str(dates[1].date())},
-        {"Code": "MSFT", "StartDate": str(dates[3].date()), "EndDate": str(dates[3].date())},
+        {"Code": "AAPL", "StartDate": str(dates[0].date()), "EndDate": str(dates[2].date())},
+        {"Code": "MSFT", "StartDate": str(dates[3].date()), "EndDate": str(dates[4].date())},   # first days out
     ])
     df = db.get(
         universe="sp500",
@@ -151,7 +155,7 @@ def test_active_constituent_remains_open_after_cache_date(tmp_path, monkeypatch)
 
     by_symbol = events.set_index("symbol")
     assert by_symbol.loc["AAPL", "end_date"] == pd.Timestamp.max.normalize()
-    assert by_symbol.loc["OLD", "end_date"] == pd.Timestamp("2020-01-02")
+    assert by_symbol.loc["OLD", "end_date"] == pd.Timestamp("2020-01-01")   # vendor 2020-01-02 = first day out
     assert db.index_members("GSPC.INDX", as_of="2030-01-02", offline=True) == ["AAPL"]
 
 
@@ -352,6 +356,17 @@ def test_index_file_provider_snapshot_before_start_is_used(tmp_path):
     msft = df.xs("MSFT", level="symbol")
     assert bool(aapl.loc[dates[2], "is_in_universe"]) is True
     assert bool(msft.loc[dates[2], "is_in_universe"]) is True
+
+
+def test_index_symbols_reads_a_snapshot_file_sorted_newest_first(tmp_path):
+    csv_path = tmp_path / "index.csv"
+    pd.DataFrame({
+        "date": ["2020-01-02", "2019-01-02", "2018-01-02"],
+        "tickers": ["AAPL,NEWC", "AAPL,OLDC", "AAPL,OLDA"],
+    }).to_csv(csv_path, index=False)
+    provider = {"kind": "file", "path": str(csv_path), "schema": "snapshot"}
+    db = FlexData(str(tmp_path), show_progress=False)
+    assert db.index_symbols("GSPC.INDX", start="2019-03-01", end="2019-06-28", provider=provider) == ["AAPL", "OLDC"]
 
 
 def test_index_file_provider_snapshot_union_does_not_include_old_removed_symbols(tmp_path):
@@ -1501,6 +1516,7 @@ def test_universe_accepts_index_symbol_shorthand(tmp_path, monkeypatch):
 
 
 def test_universe_membership_none_respects_stack_false(tmp_path, monkeypatch):
+    monkeypatch.setenv("EODHD_API_KEY", "test")   # universe="sp500" reads EODHD only with a key
     store = ParquetStore(tmp_path)
     dates = _write_daily(store, "AAPL", start="2010-01-01", n=4)
     _ = _write_daily(store, "MSFT", start="2010-01-01", n=4)
@@ -1526,6 +1542,7 @@ def test_universe_membership_none_respects_stack_false(tmp_path, monkeypatch):
 
 
 def test_universe_realtime_columns_string_is_handled(tmp_path, monkeypatch):
+    monkeypatch.setenv("EODHD_API_KEY", "test")   # universe="sp500" reads EODHD only with a key
     store = ParquetStore(tmp_path)
     dates = _write_daily(store, "AAPL", start="2010-01-01", n=4)
     db = FlexData(str(tmp_path), show_progress=False)
@@ -1555,6 +1572,7 @@ def test_universe_realtime_columns_string_is_handled(tmp_path, monkeypatch):
 
 
 def test_universe_columns_projection_keeps_requested_plus_membership(tmp_path, monkeypatch):
+    monkeypatch.setenv("EODHD_API_KEY", "test")   # universe="sp500" reads EODHD only with a key
     store = ParquetStore(tmp_path)
     dates = _write_daily(store, "AAPL", start="2010-01-01", n=4)
     db = FlexData(str(tmp_path), show_progress=False)

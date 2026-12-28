@@ -10,6 +10,8 @@ Module scope and invariants
   with another feed. Mixed-feed validation should therefore be treated as best-effort.
 - Joins are augmentation only: auction data can enrich existing daily bar rows but must never
   create standalone rows on its own.
+- The state's `complete_from`..`complete_through` is one stretch without holes; every other day is still owed, whatever
+  rows the parquet holds. An entry without `complete_from` (written before 2026-12-24) is asked again once.
 - `complete_through` is conservative. Rows beyond that date may exist in parquet as provisional
   partial rows and should remain eligible for refetch on the next sync.
 """
@@ -124,7 +126,8 @@ def write_auction_state(root_or_store, state: dict, source: str = AUCTION_SOURCE
             json.dump(state, handle, indent=2, default=str)
 
 
-def apply_auction_state_updates(root_or_store, updates: dict | Iterable[tuple[str, Any]], source: str = AUCTION_SOURCE) -> dict:
+def apply_auction_state_updates(root_or_store, updates: dict | Iterable[tuple[str, Any]], source: str = AUCTION_SOURCE,
+                                *, complete_from: Optional[dict] = None) -> dict:
     if isinstance(updates, dict):
         items = list(updates.items())
     else:
@@ -141,6 +144,8 @@ def apply_auction_state_updates(root_or_store, updates: dict | Iterable[tuple[st
             entry["last_updated"] = last_updated
             if complete_through is not None:
                 entry["complete_through"] = str(pd.Timestamp(complete_through).normalize().date())
+                if complete_from:
+                    entry["complete_from"] = str(pd.Timestamp(complete_from[symbol]).date())
             elif "complete_through" not in entry:
                 entry["complete_through"] = None
             state[symbol] = entry

@@ -111,6 +111,17 @@ def test_membership_relabels_only_vendor_lag(no_overrides):
     assert out.drop(columns="symbol").equals(events.drop(columns="symbol"))
 
 
+def test_point_in_time_list_relabels_a_row_that_ends_at_the_rename(no_overrides):
+    events = _events([
+        ("FB", "2013-12-23", "2022-06-08", "Meta"),   # listed as FB until the day before FB -> META
+        ("GPS", "1900-01-01", "2022-02-03", "Gap"),    # left the index long before GPS -> GAP
+    ])
+    aliases = th.membership_aliases([th.derive_provider_renames(ACTIONS)])
+    assert list(th.translate_index_events(events, aliases)["symbol"]) == ["FB", "GPS"]
+    out = th.translate_index_events(events, aliases, ends_at_rename=True)
+    assert list(out["symbol"]) == ["META", "GPS"]
+
+
 def test_no_change_without_aliases_or_corrections():
     events = _events(VENDOR_ROWS)
     assert th.translate_index_events(events, {}, None) is events
@@ -363,6 +374,7 @@ def test_polygon_composes_by_ticker_in_use():
 
 
 def test_universe_drops_member_with_tenfold_jump(tmp_path, monkeypatch):
+    monkeypatch.setenv("EODHD_API_KEY", "test")   # universe="sp500" reads EODHD only with a key
     store = ParquetStore(tmp_path)
     dates = pd.bdate_range("2021-01-04", periods=10)
     good = np.linspace(100, 110, 10)

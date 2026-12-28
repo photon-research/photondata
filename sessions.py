@@ -157,6 +157,12 @@ def last_closed_us_equity_session(now=None) -> pd.Timestamp:
     return pd.Timestamp(closes.index[closes.searchsorted(now, side="right") - 1])
 
 
+def last_us_equity_sessions(day, count: int) -> pd.DatetimeIndex:
+    """The ``count`` XNYS sessions up to and including ``day``."""
+    sessions = _get_xnys_calendar().closes.index
+    return sessions[:sessions.searchsorted(pd.Timestamp(day), side="right")][-count:]
+
+
 def resolve_db_symbol(ticker: str) -> str:
     """'ES' → 'ES.n.0' for Databento API."""
     return FUTURES_SYMBOL_MAP.get(ticker.upper(), f"{ticker.upper()}.n.0")

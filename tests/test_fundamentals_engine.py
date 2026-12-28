@@ -323,6 +323,51 @@ def test_market_cap_split_continuity(store):
     assert after == pytest.approx(before)
 
 
+def test_market_cap_is_flat_over_splits_before_and_after_the_observation(store):
+    # 10M shares observed on 05-04 already carry the 3:1 of 04-15 (between period end and filing). The 2:1 of 06-10
+    # and the 5:1 of 07-15 come after it, so they scale the count from their own day; the next filing (08-03) brings
+    # the new count itself and is not scaled again.
+    store.upsert_statements("SPLT", _stmt([
+        _q("shares_outstanding", "2026-03-31", 10_000_000.0, filing="2026-05-01")]), first_seen="2026-05-04")
+    store.upsert_statements("SPLT", _stmt([
+        _q("shares_outstanding", "2026-06-30", 100_000_000.0, filing="2026-08-03")]), first_seen="2026-08-03")
+    store.write_splits("SPLT", pd.DataFrame({
+        "date": pd.to_datetime(["2026-04-15", "2026-06-10", "2026-07-15"]), "ratio": [3.0, 2.0, 5.0]}))
+    dates = pd.bdate_range("2026-05-05", "2026-08-14")
+    px = pd.Series(100.0, index=dates)
+    px[dates >= "2026-06-10"] = 50.0
+    px[dates >= "2026-07-15"] = 10.0
+    out = compute_for_index(row_index=_index(dates, "SPLT"), fields=["market_cap"], store=store,
+                            close_raw=pd.DataFrame({"SPLT": px}), trading_currency={"SPLT": "USD"})
+    assert _series(out, "SPLT", "market_cap").tolist() == pytest.approx([1e9] * len(dates))
+
+
+@pytest.mark.parametrize("ratio,shares", [
+    (1.5, 15.0), (1.333, 13.33), (2.002, 20.02), (1.05, 10.5), (1.014, 10.14), (0.05, 0.5),   # splits, stock dividends
+    (1.324, 10.0), (6.665, 10.0), (1.054, 10.0)])                                             # spin-offs (T, CTVA, PFE)
+def test_a_later_spin_off_in_the_split_list_leaves_the_share_count(store, ratio, shares):
+    store.upsert_statements("SPLT", _stmt([
+        _q("shares_outstanding", "2026-03-31", 10.0, filing="2026-05-01")]), first_seen="2026-05-04")
+    store.write_splits("SPLT", pd.DataFrame({"date": pd.to_datetime(["2026-06-10"]), "ratio": [ratio]}))
+    dates = pd.bdate_range("2026-06-09", "2026-06-10")
+    out = compute_for_index(row_index=_index(dates, "SPLT"), fields=["market_cap"], store=store,
+                            close_raw=pd.DataFrame({"SPLT": 1.0}, index=dates), trading_currency={"SPLT": "USD"})
+    assert _series(out, "SPLT", "market_cap").tolist() == pytest.approx([10.0, shares])
+
+
+@pytest.mark.parametrize("ratio,shares", [
+    (4.0, 2.5), (0.05, 200.0),       # a split and a reverse split are in the stored count: undone
+    (1.324, 10.0), (1.281, 10.0)])   # spin-offs (T, GE) never were
+def test_an_earlier_day_undoes_splits_but_no_spin_off(store, ratio, shares):
+    store.upsert_statements("SPLT", _stmt([
+        _q("shares_outstanding", "2021-09-30", 10.0, filing="2021-11-01")]), first_seen="2026-05-04")
+    store.write_splits("SPLT", pd.DataFrame({"date": pd.to_datetime(["2022-04-11"]), "ratio": [ratio]}))
+    dates = pd.bdate_range("2022-04-08", "2022-04-11")
+    out = compute_for_index(row_index=_index(dates, "SPLT"), fields=["market_cap"], store=store,
+                            close_raw=pd.DataFrame({"SPLT": 1.0}, index=dates), trading_currency={"SPLT": "USD"})
+    assert _series(out, "SPLT", "market_cap").tolist() == pytest.approx([shares, 10.0])
+
+
 def test_market_cap_no_split_step_across_split_date(store):
     # Continuity property across the split date on consecutive trading days:
     # the last pre-split day and the first post-split day must not jump.

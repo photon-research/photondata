@@ -10,7 +10,7 @@ Or explicit instance:
     db = fd.FlexData("~/my_data")
     db.download(["AAPL", "MSFT"], timeframe="5m")
 """
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 from typing import Optional
 from photondata.core import FlexData, StaleDataError as StaleDataError, SyncUnavailable as SyncUnavailable
@@ -58,6 +58,11 @@ def update(symbols=None, **kw):
 def refresh_adjusted(sources=None, **kw):
     """Re-download adjusted daily data to reflect overnight corporate actions."""
     return _db().refresh_adjusted(sources, **kw)
+
+
+def check_adjusted(symbols, **kw):
+    """Compare the stored ex-date steps of the last sessions with Yahoo (read-only)."""
+    return _db().check_adjusted(symbols, **kw)
 
 
 def info(symbol=None, **kw):

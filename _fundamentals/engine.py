@@ -202,7 +202,7 @@ def _view_events(sub: pd.DataFrame, *, ttm_fallback_annual: bool
     # at its own knowledge date. Each event carries which stream fired.
     # first_seen of each version row travels with the event so the MRQ view can
     # expose the split basis of the *observation* that supplied its value
-    # (market_cap correction; see _cumulative_split_factor).
+    # (market_cap correction; see _shares_on).
     events = []
     for r in q.itertuples(index=False):
         events.append((r.kdate, "q", r.period_end, r.value, r.first_seen))
@@ -378,59 +378,42 @@ def _step_join(events: pd.DataFrame, dates: pd.DatetimeIndex, *,
 
 
 # ── market_cap ───────────────────────────────────────────────────────────────
-def _cumulative_split_factor(splits: pd.DataFrame, share_first_seen: pd.Series,
-                             dates: pd.DatetimeIndex) -> np.ndarray:
-    """De-adjust the stored (snapshot-basis) share count back to date D's basis.
+def _split_factor(splits: pd.DataFrame, since, until) -> np.ndarray:
+    """Product of the split ratios in ``(since, until]`` per row; its inverse when ``until`` is the earlier day.
 
-    EODHD ``commonStockSharesOutstanding`` is retroactively split-adjusted to the
-    vendor-snapshot basis of the *observation* that supplied the version, i.e.
-    the version's ``first_seen``. A version observed at ``first_seen`` therefore
-    already reflects every split up to ``first_seen``. To value it at an earlier
-    date D we must UNDO the splits that occurred in ``(D, first_seen]``:
-
-        shares_true(D) = shares_stored / prod(split ratios in (D, first_seen])
-
-    so ``market_cap = close_raw(D) × shares_stored × factor`` with
-
-        factor = 1 / prod(split ratios in (D, first_seen]).
-
-    Correct for both eras: in the backfilled era ``first_seen`` is the snapshot
-    date, so every split since D is undone; in the live era a version observed
-    before a later split has ``first_seen`` before that split, the interval
-    ``(D, first_seen]`` excludes it, and the factor is 1 (value already on D's
-    basis). ``share_first_seen`` is the MRQ shares version's first_seen per date.
+    A share count on the split basis of day ``since`` times this is on the basis of day ``until``. 1 where a day
+    is missing.
     """
-    n = len(dates)
-    if splits is None or splits.empty:
-        return np.ones(n)
+    since, until = (pd.DatetimeIndex(d).to_numpy().astype("datetime64[ns]") for d in (since, until))
     s = splits.dropna(subset=["date", "ratio"]).sort_values("date")
     sdates = s["date"].to_numpy().astype("datetime64[ns]")
-    sratios = s["ratio"].to_numpy(dtype="float64")
-    d_arr = dates.to_numpy().astype("datetime64[ns]")
-    fs_arr = pd.to_datetime(share_first_seen).to_numpy().astype("datetime64[ns]")
+    prefix = np.concatenate([[1.0], np.cumprod(s["ratio"].to_numpy(dtype="float64"))])  # prefix[k] = first k splits
+    factor = (prefix[np.searchsorted(sdates, until, side="right")]
+              / prefix[np.searchsorted(sdates, since, side="right")])
+    return np.where(np.isnat(since) | np.isnat(until), 1.0, factor)
 
-    # Prefix product of split ratios ordered by split date.
-    prefix = np.concatenate([[1.0], np.cumprod(sratios)])  # prefix[k] = prod first k
-    # For each date: divide by prod(ratios with D < split_date <= first_seen)
-    #   prod = prefix[#(split<=first_seen)] / prefix[#(split<=D)]
-    #   factor = 1 / prod
-    out = np.ones(n)
-    for i in range(n):
-        fs = fs_arr[i]
-        d = d_arr[i]
-        if np.isnat(fs) or np.isnat(d):
-            out[i] = 1.0
-            continue
-        n_le_fs = int(np.searchsorted(sdates, fs, side="right"))
-        n_le_d = int(np.searchsorted(sdates, d, side="right"))
-        ratio_prod = prefix[n_le_fs] / prefix[n_le_d]
-        # A version observed before D (fs < D) has no splits in (D, fs];
-        # guard against a negative interval producing a spurious < 1 factor.
-        if n_le_fs <= n_le_d:
-            out[i] = 1.0
-        else:
-            out[i] = 1.0 / ratio_prod
-    return out
+
+def _without_spin_offs(splits: pd.DataFrame) -> pd.DataFrame:
+    """The split list without the spin-offs EODHD files in it as price ratios (T 2022-04-11: 1.324).
+
+    They change no share count. A split is a ratio of small whole numbers (GOOG's 2.002 included), a stock
+    dividend a whole percent or under 3%; reverse splits are all kept.
+    """
+    r = pd.to_numeric(splits["ratio"])
+    keep = (r < 1.03) | ((r * 100 - (r * 100).round()).abs() < 0.01)
+    for d in (1, 2, 3, 4):
+        keep |= (r * d - (r * d).round()).abs() < 0.0025
+    return splits[keep]
+
+
+def _shares_on(stored, first_seen, dates: pd.DatetimeIndex, splits: pd.DataFrame) -> np.ndarray:
+    """The stored share count on date D's own split basis.
+
+    EODHD's ``commonStockSharesOutstanding`` has the basis of the day we observed it (``first_seen``): every split
+    up to then is in the count, a spin-off normally is not. For an earlier D the splits in ``(D, first_seen]`` are
+    undone; for a later D those in ``(first_seen, D]`` are applied, until a newer version of the count is known.
+    """
+    return stored * _split_factor(_without_spin_offs(splits), first_seen, dates)
 
 
 # ── main entry point ─────────────────────────────────────────────────────────
@@ -442,9 +425,13 @@ def compute_for_index(*, row_index: pd.MultiIndex,
                       staleness_days: int = 455,
                       ttm_fallback_annual: bool = False,
                       reuse_start: Optional[dict] = None,
+                      close_basis: Optional[dict] = None,
                       ) -> pd.DataFrame:
     """Compute PIT fundamental fields/ratios for a finalized ``(Date, symbol)``
     index (frozen interface, plan T5). See the module docstring for the contract.
+
+    ``close_basis`` ({symbol: day}): ``close_raw`` of these symbols is split-adjusted as of that day (IBKR) and is
+    put back to as-traded prices first.
     """
     fields = list(fields)
     ratio_order, base_views = _validate_and_collect(fields)
@@ -452,6 +439,7 @@ def compute_for_index(*, row_index: pd.MultiIndex,
     symbols = sorted({s for _, s in row_index})
     reuse_start = reuse_start or {}
     trading_currency = trading_currency or {}
+    close_basis = close_basis or {}
 
     statements = store.read_statements(symbols)
 
@@ -567,6 +555,13 @@ def compute_for_index(*, row_index: pd.MultiIndex,
         need_per_share = any("shares_outstanding" in R.REGISTRY[r].inputs
                              for r in ratio_order if r != _MARKET_CAP)
         date_d_shares = None
+        need_close = need_market_cap or _CLOSE_RAW in fields
+        if need_close or need_per_share:
+            splits = store.read_splits(sym)
+            close = _close_for(close_raw, sym, dates)
+        if need_close and close_basis.get(sym):
+            close = close * _split_factor(_without_spin_offs(splits), dates,
+                                          np.repeat(pd.Timestamp(close_basis[sym]), len(dates)))
         # Both valuation and per-share ratios use the same date-D share basis.
         if need_market_cap or need_per_share:
             ev_shares = _events_for("shares_outstanding")
@@ -578,12 +573,9 @@ def compute_for_index(*, row_index: pd.MultiIndex,
             # F10: market_cap requested but no shares available anywhere.
             if need_market_cap and len(dates) and not np.isfinite(sh_vals).any():
                 missing_shares_syms.append(sym)
-            splits = store.read_splits(sym)
-            factor = _cumulative_split_factor(splits, pd.Series(sh_fs), dates)
-            date_d_shares = sh_vals * factor
+            date_d_shares = _shares_on(sh_vals, sh_fs, dates, splits)
             if need_market_cap:
-                close_series = _close_for(close_raw, sym, dates)
-                mc = close_series * date_d_shares
+                mc = close * date_d_shares
                 if not currency_ok:
                     mc = np.full(len(dates), np.nan)
                 if reuse_mask is not None:
@@ -591,9 +583,8 @@ def compute_for_index(*, row_index: pd.MultiIndex,
                 resolved[_MARKET_CAP] = mc
 
         # close_raw as a directly requestable input.
-        if _CLOSE_RAW in fields or any(
-                _CLOSE_RAW in R.REGISTRY[r].inputs for r in ratio_order):
-            resolved[_CLOSE_RAW] = _close_for(close_raw, sym, dates)
+        if need_close:
+            resolved[_CLOSE_RAW] = close
 
         # Evaluate ratios in topo order on aligned Series.
         sym_index = pd.RangeIndex(len(dates))

@@ -35,17 +35,18 @@ _EODHD_INTERVAL_MAP = {"1m": "1m", "5m": "5m", "1h": "1h"}
 _DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+def resolve_api_key(api_key: Optional[str] = None) -> Optional[str]:
+    """The EODHD key: the one given, else EODHD_API_KEY, else the local config file."""
+    return api_key or os.environ.get("EODHD_API_KEY") or get_secret("eodhd_api_key", "EODHD_API_KEY")
+
+
 class EodhdConnector(BaseConnector):
     def __init__(self, api_key: Optional[str] = None, *, timeout: float = 30.0,
                  max_retries: int = 6, exchange: str = "US",
                  convert_to_tz: str = "US/Eastern",
                  filter_us_regular_hours: bool = True,
                  adjustment_policy: str = "legacy"):
-        self.api_key = (
-            api_key
-            or os.environ.get("EODHD_API_KEY")
-            or get_secret("eodhd_api_key", "EODHD_API_KEY")
-        )
+        self.api_key = resolve_api_key(api_key)
         self.timeout = timeout
         self.max_retries = max_retries
         self.exchange = exchange

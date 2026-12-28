@@ -36,7 +36,8 @@ For a high-level overview, features, and quick examples, see the [README](../REA
 
 - Storage: parquet (`zstd`) per symbol, partitioned by source/timeframe/adjustment.
 - Daily data: store both adjusted and raw.
-- Intraday data: store raw; compute adjusted on-the-fly from daily ratio.
+- Intraday data: store raw; compute adjusted prices (`vwap` included) on-the-fly from daily ratio. `volume` stays as
+  traded, also before a split, while adjusted daily bars carry the vendor's split-adjusted volume.
 - Query engine: DuckDB for universe filters/ranking and SQL analytics.
 - Fault tolerance: batch ops log per-symbol warnings and continue.
 - Downloads never remove stored bars. `download()` replaces bars only over the span the provider
@@ -267,12 +268,32 @@ failures: `IBKR: no contract for XYZ on ASX`, `IBKR: cannot reach TWS or IB Gate
 fd.open(root).continue_sp500_membership()   # or: python -m photondata sp500-membership --path <root>
 ```
 
-EODHD refuses our key since 2026-12-13. The stored `indices/eodhd/GSPC.INDX` events (EODHD's last history)
+For a store whose EODHD key no longer works. The stored `indices/eodhd/GSPC.INDX` events (EODHD's last history)
 stay the base that `index_members` / `universe="sp500"` read. Each run reads State Street's daily SPY holdings
 (as-of day D): a ticker not yet open starts on the next trading day after D, an open member missing from the
-holdings ends on D. A refused download, a holdings day already applied, a count outside 480-520 or more than 20
-changes at once changes nothing (the last two raise). The meta file keeps `spy_holdings_as_of` and every applied
-change (`spy_changes`). Run it daily on each store whose S&P 500 membership a book reads, before that book's prep.
+holdings ends on D. Nothing is written when the download fails or the holdings day is already applied (exit 0),
+and the run raises (exit 1, file unchanged) when D is not one of the two last completed US sessions before the New
+York date (stale, future or not a session; State Street posts D during the next session, so a change reaches the
+file one session late), the count is outside 501-510 (a partial or padded file; fixed
+bounds, so a bad day never leaves the next good one refused), more than 20 names would change at once, or the new events would not read back as the holdings (with
+ticker corrections and without; a join or leave the vendor already dated after D keeps its date). The check runs before writing, and the staged file
+is read back before it replaces the stored one. The file keeps its own column types, and a join gets the stored
+open end (2262-04-11), so an older reader of the same file sees the same form. The meta file keeps
+`spy_holdings_as_of` and every applied change (`spy_changes`). Run it daily on each store whose S&P 500
+membership a book reads, before that book's first run.
+
+Edits follow the stored file as written (the view an older reader without ticker translation has): a renamed
+ticker (FB -> META) ends the old row on D and starts the new one on the next session, and both views then agree.
+Every applied removal logs one warning naming the symbols, once the events file is replaced.
+
+```
+python -m photondata copy-renames --from <root with a current map> --to <root that reads it>
+```
+
+copies `<from>/alpaca/symbol_renames.json` into `<to>` when it parses, validates and drops or changes at most 5 of
+`<to>`'s entries together (a provider rebuild rekeys a renamed company, VIAC -> PARA, or drops one that left through a merger);
+the dropped and changed entries are logged in one warning. More, or a file that does not parse, refuse and
+leave `<to>` as it was. Equal maps change nothing.
 
 ## Earnings dates (Yahoo)
 
@@ -310,10 +331,12 @@ symbol is asked with a dash (`BRK.B` is `BRK-B` at Yahoo) and stored under its o
 
 ## Point-in-time universes (indices)
 
-`flexdata` supports **point-in-time (PIT)** index membership (starting with S&P 500 via EODHD historical constituents).
+`flexdata` supports **point-in-time (PIT)** index membership: the S&P 500 via EODHD historical constituents
+(paid), or via a free community list ([below](#free-sp-500-list-no-key)).
 
-PIT means **index membership is historically correct for each date**, not "today's members backfilled into the past".
-This is critical for bias-free research datasets.
+PIT means **index membership is taken as of each date**, not "today's members backfilled into the past".
+That removes the largest survivorship bias. It is only as good as the membership list, and the price
+source must still have the stocks that left (see the free list's limits below).
 
 Active constituent intervals are stored with a far-future end date rather than
 the cache-fetch date, so a cached current snapshot does not expire the next day.
@@ -327,10 +350,15 @@ stale or its age is unknown.
 - Membership is **day-granular** (date-normalized).
 - For **intraday equities**, membership is mapped by **US/Eastern session date** (same semantics as daily bars in the store).
 - Membership intervals are treated as **inclusive**: `start_date <= date <= end_date`.
+- Stored EODHD `end_date` is the **last member day**. The vendor dates a leaver on the change's effective day
+  (the first day out), so photondata stores the day before when it fetches (ARE and MOS, out from Monday
+  2026-12-21, end on 2026-12-20; Friday 12-18 is their last member session). A file fetched by a version before 0.1.2
+  is converted once with `python -m photondata index-end-dates --path <root>`; converted files carry
+  `photondata.end_date = last_day_in` in their Parquet metadata and are skipped. See `photondata._index_end_dates`.
 
 ### One-step usage (recommended default dataset shape)
 
-Default "bias-free" shape is: **union-of-symbols over the range + `is_in_universe` flag per row**.
+Default shape is: **union-of-symbols over the range + `is_in_universe` flag per row**.
 
 ```python
 import photondata as fd
@@ -383,10 +411,65 @@ events = fd.index_constituent_events("GSPC.INDX", offline=True, cache=True, refr
 members_today = fd.index_members("GSPC.INDX", as_of="2024-01-02", offline=True)
 ```
 
+Members missing from the panel are reported, not dropped silently: a listed member with no bar on
+any of its member days (no price file, a file that misses those days, or a ticker the price source
+files under another name) is named in one warning and in `df.attrs["universe_members_without_prices"]`.
+A member without any price file is also in `df.attrs["_flexdata_failed_symbols"]`.
+
+### Free S&P 500 list (no key)
+
+```python
+import photondata as fd
+
+sp500 = fd.get(
+    universe="sp500",
+    universe_provider="community",   # optional when no EODHD key is set (see below)
+    source="yahoo",                  # free prices: pip install 'photondata[yahoo]'
+    start="2005-01-01", end="2025-12-31",
+    membership="column",
+    realtime=False,
+)
+print(sp500.attrs.get("universe_members_without_prices"))   # listed members the price source lacks
+```
+
+- **What it is.** The community-maintained S&P 500 list at
+  [github.com/fja05680/sp500](https://github.com/fja05680/sp500) (MIT licence), read at a pinned
+  commit so every user gets the same list. The first read downloads one small file into
+  `<FLEXDATA_PATH>/indices/community/` and saves its licence beside it
+  (`LICENSE-fja05680-sp500.txt`); later reads use that copy. `provider="community"` works the same in
+  `index_constituent_events`, `index_members`, `index_symbols` and `index_membership`; with
+  `offline=True` they read only the stored copy.
+- **When it is used.** Always with `universe_provider="community"` or `provider="community"`.
+  `universe="sp500"` without `universe_provider` uses it only when no EODHD key is set and no EODHD
+  history is stored (`indices/eodhd/GSPC.INDX.parquet`), and then logs a warning. With a key or
+  stored history it reads EODHD as before; `universe_provider="eodhd"` always reads EODHD.
+- **It is approximate.** A published member list for 1996 to 2019, continued by hand from Wikipedia
+  and news. It starts on 1996-01-02, and its first years may miss a few members (487 names on the
+  first day). Its last change is dated 2026-08-18 (pinned version of 2026-09-07). Later dates carry
+  that last list forward, so newer index changes are missing until a PhotonData release moves the pin.
+- **Ticker names.** Before 2019 the list names a company by its ticker as of 2019 (Priceline is BKNG
+  in 2015) and a bankrupt company by its final OTC ticker (LEHMQ). From 2019 on, a renamed member
+  leaves under its old ticker and comes back under the new one on the same day. A membership row is
+  relabelled to the current ticker when PhotonData knows the rename: the rename map shipped with the
+  package (FB to META), the reviewed overrides (Paramount), and the provider rename chains in your
+  store (with an Alpaca key, `fd.open().sync_ticker_changes("alpaca")`). A relabelled member is read
+  under its current ticker only, which suits sources that keep a company's whole history there
+  (Yahoo, Alpaca, EODHD). Otherwise the old ticker stays, and a price source that files the company
+  under another ticker has no bars for it: the member is reported as missing (see above).
+- **Not detected.** A ticker that another company uses today can serve that company's prices on
+  member days (for example IR, which the list keeps open across the 2020 swap that made the old IR
+  into TT). A member with bars on only some of its member days is not reported.
+- **Results can still look better than reality.** Free price sources such as Yahoo keep current
+  listings only and lack most stocks that were delisted (bankruptcies, takeovers). Those members drop
+  out of the backtest, so the losers are under-represented. Check how many members the warning names:
+  for September 2008 with Yahoo prices (read 2026-12-17), 196 of 503 listed members had none, most
+  of them delisted. EODHD is the paid route: S&P 500 membership history plus prices of delisted stocks.
+
 ### Provider overrides (membership provider ≠ OHLCV source)
 
-- **Default index membership provider**: `provider="eodhd"` (internal EODHD index constituents).
-- **Override membership provider** with `universe_provider=...` (file-based CSV/parquet) or by passing `provider` inside a dict universe spec.
+- **Default index membership provider**: `provider="eodhd"` (internal EODHD index constituents);
+  `universe="sp500"` falls back to `"community"` only as described above.
+- **Override membership provider** with `universe_provider=...` (`"eodhd"`, `"community"`, or file-based CSV/parquet) or by passing `provider` inside a dict universe spec.
 
 File provider schema options: `schema={"snapshot"|"pairs"|"events"|"auto"}`.
 
@@ -502,6 +585,13 @@ top500_cached = fd.get(
 ```
 
 Invariant: ranking is computed from your **local store coverage** (DuckDB over parquet). It does not fetch "missing universe members" from the network.
+
+Which stored days count (ranked reads, `fd.universe()` and `top_symbols_by_volume()`, daily bars):
+
+- US stock sources: a bar dated on a day the exchange was closed (vendors carry some) is neither ranked nor counted as a session of the window or the lag. The session table starts in 2000; earlier dates all count. Crypto, futures and non-US sources keep their own calendar, futures with every stored day.
+- A thin day (not for futures) has fewer than half the names of the fullest of its own last 20 sessions, for example after a refresh of only some symbols (a store that stays thin for 20 sessions counts as full again). It is not ranked: ranked reads and `top_symbols_by_volume()` use the list of the last full day, and `fd.universe()` leaves every thin day out, old ones too (`include` symbols keep their own rows up to the last ranked day). A warning says how many there are. Later bars never change a day's list. `universe_diagnostics` shows thin days with their own counts.
+- `start` does not shorten the ranking window: daily reads take the sessions the window and the history filters need before `start` and return rows from `start` on.
+- `fd.universe(adjusted=True)` ranks on raw bars and returns the adjusted ones. A ranked row without an adjusted bar keeps its place with empty prices and volume, and one warning names the symbols. An unreadable adjusted file raises. Intraday bars come back as traded, with a warning.
 
 Backward compatibility note: the legacy flat ranked shape still defaults to same-date membership with `asof_lag_sessions=0`. Use the richer selector form with an explicit lag for decision-safe backtests.
 
@@ -708,7 +798,8 @@ Update rules:
   current month has no file yet; that is the monthly freshness, not a hole.
 - Funding tail: an update of `funding` with no `end` then asks the public fapi `fundingRate` endpoint (no key,
   1.5 requests/s, the host-wide Binance ban file is obeyed) for each listed symbol's settlements after its stored
-  end (a symbol with no file: from the first day of last month), so a read is current to the last settlement.
+  end (a symbol with no file: from the first day of last month, but not when its download failed in this run: the
+  next run fetches its whole history first), so a read is current to the last settlement.
   Rate and `time_raw` equal Vision's to the millisecond; `interval_hours` is the gap from the settlement before
   (Vision's own field on 99.97% of 3.1M stored settlements; it differs around an interval switch).
   With no symbols named (the nightly run) it also asks every contract the stored `specs` show TRADING, so a
@@ -905,8 +996,8 @@ fd.update(use_grouped=False)         # per-symbol (slow, but does full adjusted 
 
 - **Transparent**: `fd.get(sync=True)` uses grouped automatically; no caller changes needed.
 - **Data identical**: grouped endpoint returns the same OHLCV as per-symbol.
-- **Adjusted data**: grouped path upserts new bars (no retroactive correction). For periodic full
-  adjusted recalculation, use `use_grouped=False`.
+- **Adjusted data**: grouped path upserts new bars only. The adjusted refresh that follows in `fd.get(sync=True)`, or
+  `fd.refresh_adjusted("polygon")` after `fd.update()`, finds a new split and downloads that symbol's history again.
 - **Fallback**: symbols not in grouped response (delisted, OTC) fall back to per-symbol automatically.
 
 ## Ticker rename stitching
@@ -983,9 +1074,13 @@ step and handles the cases they do not settle.
 - `index_constituent_events()` (and `index_members`, `index_symbols`,
   `index_membership`, universe reads) relabel a membership row to the current
   ticker when the vendor still lists the old ticker after the rename (the row
-  starts on or before the rename and ends after it). Old tickers that another
-  company took later are never relabelled through. The cache keeps the vendor
-  rows.
+  starts on or before the rename and ends after it). Renames come from the
+  provider chains in the store and the override histories. The free S&P 500 list
+  (`provider="community"`) names members by their ticker on the day, so there a
+  row that ends up to 7 days before the rename is relabelled too, and the
+  shipped `data/symbol_renames.json` (FB to META) counts as well. Old tickers
+  that another company took later are never relabelled through. The cache keeps
+  the vendor rows.
 - Index panels (`get(universe=..., membership="column"|"filter")`, daily,
   adjusted) do not serve a member whose adjusted close moves 10x or more
   between two consecutive member rows. The symbol is dropped, logged, and
@@ -1020,6 +1115,24 @@ Examples of reviewed overrides include BHVN, POM (ticker reuse), CIVI (Alpaca, P
 prints), SSP (unadjusted 2008 spin-off), SITC (Alpaca adjusts the 2018 RVI
 spin-off as a 1:10 split), MS and WM (Polygon only), and the genuine crashes
 LEH, OST and POM (`jumps`). The `reason` of each entry has the evidence.
+
+Adjusted Alpaca bars never go to or below zero. Alpaca has priced some spin-off hand-outs in the wrong unit
+(International Paper's DS Smith spin-off, 2026-12-07, came out as a factor of about -1.31), which turns every
+older adjusted price negative or 0.00. The connector drops such an impossible factor step (set to 1, a warning
+names the symbol and dates) and keeps every real one.
+
+Some of Alpaca's older steps are possible but wrong: a split or spin-off it lacks (IGSB 2018-08-08, a false -50%) or
+has in the wrong size (FTV 2025-06-30). `data/alpaca_corrections.json` lists those of more than 5% in liquid names;
+the connector applies them to every adjusted bar before the day, volume included where shares were split. An entry
+needs two other sources and a sane move on the day; payouts Alpaca counts after foreign tax are not errors. Smaller
+wrong payouts are not listed. On the day of a ticker change, first download the name again: a refresh by a
+version before 0.1.2 could leave a false step there that Alpaca does not have (VISN, CENN). Where fresh bars have it
+too (RTX 2020-04-03), it is listed. Weekly and monthly bars stay as Alpaca gives them.
+
+`python -m photondata repair-adjusted --path <root>` brings the stored daily files in line with both, without a
+download, and can be run again at any time. It names a listed day whose stored step is neither Alpaca's old one nor
+the right one: then Alpaca has changed its history and the entry has to go. Run it right after an upgrade, before
+older bars are added to a listed name.
 
 Seeded case (2026-10-13): Paramount. `SKYD` = CBS (to 2019-12-04), VIAC (to
 2022-02-16), PARA (to 2025-08-06), PSKY (to 2026-10-05), SKYD; S&P 500 member
@@ -1107,7 +1220,7 @@ Returned columns by default:
 Important contract:
 - Default `fd.get(...)`, `fd.download(...)`, and `fd.update(...)` behavior is unchanged unless one of the auction flags is enabled.
 - Supported surface is intentionally narrow: `source="alpaca"`, `timeframe="1d"` only.
-- Auction rows are stored outside the regular bars tree in `alpaca/auctions/raw/` with separate `auction_state.json` coverage tracking.
+- Auction rows are stored outside the regular bars tree in `alpaca/auctions/raw/` with separate `auction_state.json` coverage tracking. Older days asked for later are fetched then. A cache written before 2026-12-24 is asked again once.
 - Auction joins are left-only augmentation of existing daily bars. Missing auction data never creates new rows.
 - `swap_open_close_with_true_auction_prices=True` only overwrites sides where a joined auction value is present.
 - Current-day adjusted realtime rows intentionally keep same-day auction values as `NaN` until a later sync/finalization pass.

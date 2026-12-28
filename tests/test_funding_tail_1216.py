@@ -124,6 +124,30 @@ def test_a_symbol_without_monthly_files_starts_at_last_month(tmp_path, no_vision
     assert list(got["interval_hours"]) == [8.0, 8.0]   # the first row takes the gap to the next one
 
 
+def test_a_failed_first_download_is_not_cut_to_the_tail(tmp_path, no_vision, monkeypatch):
+    # night 1: the first download fails. The tail must not store last month alone: the stored end it leaves would
+    # keep night 2 from asking the years before. The contract is also TRADING in the specs, which adds it again.
+    monkeypatch.setattr(ds, "_trading_from_specs", lambda root: ["BTCUSDT"])
+    asked = []
+
+    class Vision:
+        def list_dataset_symbols(self, *a):
+            return ["BTCUSDT"]
+
+        def download_dataset_chunked(self, bv_type, symbol, interval, listing, days, **k):
+            asked.append(days[0].isoformat())
+            if len(asked) == 1:
+                raise ConnectionError("listing timed out")
+            return iter(())
+    monkeypatch.setattr(ds, "_connector", Vision)
+    rest = FakeRest({"BTCUSDT": _rest("BTCUSDT", ["2026-12-01 00:00", "2026-12-01 08:00"])})
+    monkeypatch.setattr(ds, "_funding_rest_get", rest)
+    out = ds.update_dataset(tmp_path, "funding")
+    assert out["failed_symbols"] == ["BTCUSDT"] and out["tail"]["asked"] == 0 and rest.calls == []
+    out = ds.update_dataset(tmp_path, "funding")
+    assert asked == [ds.DEFAULT_CRYPTO_START] * 2 and out["tail"]["written"] == 1
+
+
 def test_with_no_symbols_named_the_tail_asks_the_listing(tmp_path, monkeypatch):
     """The nightly call names no symbols: the tail asks the same symbols the Vision part does."""
     monkeypatch.setattr(ds, "_connector", lambda: type("C", (), {
